@@ -111,6 +111,7 @@ import lombok.experimental.SuperBuilder;
         basePath = "/products",
         dto = ProductDTO.class
 )
+@Reactive
 @MongoEntity(collection = "product")
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -175,6 +176,239 @@ mvn quarkus:dev
 ```
 
 Once the application starts, `ProductResource` is live under the `basePath` you declared (`/products` in this example), exposing the standard CRUD endpoints (create, get by id, list/query, update, delete). See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the exact endpoint list and request/response shapes, and [Querying and Filtering](Querying-and-Filtering) for the list/search endpoint's query parameters.
+
+## The generated OpenAPI document
+
+Quarkus automatically exposes the OpenAPI document for every JAX-RS resource — generated or hand-written — at `/q/openapi`, with an interactive Swagger UI at `/q/swagger-ui`. No OpenAPI annotation is written anywhere in `Product.java` or `ProductDTO.java`; everything below comes from the generated `ProductResource`.
+
+The document below was exported from this exact example and is checked into this wiki as [`products.swagger.yaml`](products.swagger.yaml):
+
+<details>
+<summary><code>products.swagger.yaml</code> (click to expand)</summary>
+
+```yaml
+openapi: 3.1.0
+components:
+  schemas:
+    FindDTO:
+      type: object
+      properties:
+        query:
+          type: string
+        orderBy:
+          type: array
+          items:
+            type: string
+        orderDirection:
+          type: array
+          items:
+            type: string
+        page:
+          type: integer
+          format: int32
+        limit:
+          type: integer
+          format: int32
+    Instant:
+      type: string
+      format: date-time
+      examples:
+      - 2022-03-10T16:15:50Z
+    ProductDTO:
+      type: object
+      properties:
+        id:
+          type: string
+        insertionUser:
+          type: string
+        lastModifiedUser:
+          type: string
+        insertionDate:
+          $ref: "#/components/schemas/Instant"
+        lastModifiedDate:
+          $ref: "#/components/schemas/Instant"
+        sku:
+          type: string
+        name:
+          type: string
+        price:
+          type: number
+          format: double
+    ResultDTOProductDTO:
+      type: object
+      properties:
+        elements:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProductDTO"
+        totalCount:
+          type: integer
+          format: int64
+        page:
+          type: integer
+          format: int32
+        limit:
+          type: integer
+          format: int32
+paths:
+  /products:
+    put:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductDTO"
+        required: true
+      responses:
+        "200":
+          description: Resource updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductDTO"
+      summary: Upsert a resource
+    get:
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          format: int32
+      - name: orderBy
+        in: query
+        schema:
+          type: array
+          items:
+            type: string
+      - name: orderDirection
+        in: query
+        schema:
+          type: array
+          items:
+            type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          format: int32
+      - name: query
+        in: query
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductDTO"
+      summary: Search resources with filtering and pagination
+    patch:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductDTO"
+        required: true
+      responses:
+        "200":
+          description: Resource updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductDTO"
+      summary: "Update only an existing resource, ignoring null fields"
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductDTO"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductDTO"
+        "201":
+          description: Resource created successfully
+      summary: Create a new resource
+  /products/find:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindDTO"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductDTO"
+      summary: Search resources with filtering and pagination
+  /products/findAndCount:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindDTO"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResultDTOProductDTO"
+      summary: Search resources with filtering and pagination with totalCount
+  /products/{id}:
+    get:
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductDTO"
+      summary: Get a resource by ID
+    delete:
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+      summary: Delete a resource by ID
+info:
+  title: autorest-sample API
+  version: 1.0.0-SNAPSHOT
+```
+
+</details>
+
+Two things worth noticing when comparing this to the Java source above:
+
+- `ProductDTO`'s schema lists the four audit fields inherited from `AbstractDTO` (`id`, `insertionUser`, `lastModifiedUser`, `insertionDate`, `lastModifiedDate`) alongside the three fields actually declared on `ProductDTO` (`sku`, `name`, `price`) — the base fields appear automatically, with nothing extra written in `ProductDTO.java`. See [Entities and DTOs](Entities-and-DTOs).
+- The eight paths/operations match exactly the endpoint table in [`@ResourceAPI` Annotation](ResourceAPI-Annotation), and the `FindDTO`/`ResultDTOProductDTO` schemas match the objects documented in [Querying and Filtering](Querying-and-Filtering).
 
 ## See also
 

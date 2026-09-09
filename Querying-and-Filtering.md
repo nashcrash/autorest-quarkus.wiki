@@ -105,6 +105,85 @@ public class FindDTO {
 - On the `POST /find` and `POST /findAndCount` endpoints, the same fields are supplied as a single JSON request body, which is more convenient for long `query` strings or programmatic clients.
 - `FindDTO` is also the input to aggregation endpoints — see [Aggregate Pipelines](Aggregate-Pipelines), which reuses the same `query`/`orderBy`/`orderDirection`/`page`/`limit` semantics for `$match`/`$sort`/`$skip`/`$limit` stages.
 
+### `FindDTO` and `ResultDTO` in the generated OpenAPI document
+
+The `Product`/`ProductDTO` example from [Getting Started](Getting-Started) (full document: [`products.swagger.yaml`](products.swagger.yaml)) shows exactly what a client sees for these two objects and the endpoints that use them:
+
+```yaml
+components:
+  schemas:
+    FindDTO:
+      type: object
+      properties:
+        query:
+          type: string
+        orderBy:
+          type: array
+          items:
+            type: string
+        orderDirection:
+          type: array
+          items:
+            type: string
+        page:
+          type: integer
+          format: int32
+        limit:
+          type: integer
+          format: int32
+    ResultDTOProductDTO:
+      type: object
+      properties:
+        elements:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProductDTO"
+        totalCount:
+          type: integer
+          format: int64
+        page:
+          type: integer
+          format: int32
+        limit:
+          type: integer
+          format: int32
+paths:
+  /products/find:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindDTO"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductDTO"
+      summary: Search resources with filtering and pagination
+  /products/findAndCount:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindDTO"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResultDTOProductDTO"
+      summary: Search resources with filtering and pagination with totalCount
+```
+
+Note how `ResultDTO<DTO>` is rendered by MicroProfile OpenAPI as `ResultDTO<Entity's DTO name>` (here `ResultDTOProductDTO`) — the generic type parameter gets appended to the schema name, one concrete schema per DTO type used with `ResultDTO` in your project.
+
 ## See also
 
 - [`@ResourceAPI` Annotation](ResourceAPI-Annotation)

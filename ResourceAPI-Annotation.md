@@ -103,6 +103,34 @@ If the entity is annotated with `@Aggregate` (see [Aggregate Pipelines](Aggregat
 
 The generated resource class is a plain JAX-RS resource carrying standard MicroProfile OpenAPI annotations (`@Operation`, `@APIResponse`) on each method. Because of this, Quarkus picks it up automatically: the generated endpoints show up in `/q/openapi` and `/q/swagger-ui` exactly like any hand-written REST resource, with no extra configuration needed by the consumer of the library.
 
+Here is the actual OpenAPI document generated for the `Product`/`ProductDTO` example from [Getting Started](Getting-Started) (`@ResourceAPI(basePath = "/products", dto = ProductDTO.class)`, full file: [`products.swagger.yaml`](products.swagger.yaml)) — each `path` entry below corresponds one-to-one to a row in the endpoint table above:
+
+```yaml
+paths:
+  /products/{id}:
+    get:            # GET /{id} -> DTO
+      summary: Get a resource by ID
+    delete:         # DELETE /{id} -> none
+      summary: Delete a resource by ID
+  /products:
+    get:            # GET / -> List<DTO>
+      summary: Search resources with filtering and pagination
+    post:           # POST / -> DTO (201)
+      summary: Create a new resource
+    put:            # PUT / -> DTO
+      summary: Upsert a resource
+    patch:          # PATCH / -> DTO
+      summary: "Update only an existing resource, ignoring null fields"
+  /products/find:
+    post:           # POST /find -> List<DTO>
+      summary: Search resources with filtering and pagination
+  /products/findAndCount:
+    post:           # POST /findAndCount -> ResultDTO<DTO>
+      summary: Search resources with filtering and pagination with totalCount
+```
+
+(trimmed to the `summary` of each operation for readability — see [Getting Started](Getting-Started) for the full document, including the `ProductDTO`/`FindDTO`/`ResultDTOProductDTO` schemas referenced by these paths).
+
 ## Skipping generation when a class already exists
 
 If a class with the same fully-qualified name as one of the generated artifacts (Repository, Mapper, Service, Resource) already exists in the project, the processor skips generating it and logs `SKIPPED : Class <fullClassName> already present` instead of failing the build. This lets you hand-write and customize any part of the generated stack. See [Core Concepts](Core-Concepts) for the full generation pipeline and override mechanism.
