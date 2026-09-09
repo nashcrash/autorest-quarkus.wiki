@@ -16,13 +16,14 @@ The reference test module, `autorest-quarkus-test`, shows the exact wiring (`C:\
     <mapstruct.version>1.5.5.Final</mapstruct.version>
     <lombok.version>1.18.38</lombok.version>
     <projectlombok.version>1.18.38</projectlombok.version>
+    <autorest-quarkus-api.version>(last autorest-quarkus version)</autorest-quarkus-api.version>
 </properties>
 
 <dependencies>
     <dependency>
         <groupId>io.github.nashcrash.autorest</groupId>
         <artifactId>autorest-quarkus-api</artifactId>
-        <version>${project.version}</version>
+        <version>${autorest-quarkus-api.version}</version>
     </dependency>
     <dependency>
         <groupId>org.projectlombok</groupId>
@@ -59,7 +60,7 @@ The reference test module, `autorest-quarkus-test`, shows the exact wiring (`C:\
                     <path>
                         <groupId>io.github.nashcrash.autorest</groupId>
                         <artifactId>autorest-quarkus-processor</artifactId>
-                        <version>${project.version}</version>
+                        <version>${autorest-quarkus-api.version}</version>
                     </path>
                     <path>
                         <groupId>org.mapstruct</groupId>
@@ -72,8 +73,6 @@ The reference test module, `autorest-quarkus-test`, shows the exact wiring (`C:\
     </plugins>
 </build>
 ```
-
-In `autorest-quarkus-test` (part of the `autorest-quarkus-parent` multi-module build), `${project.version}` resolves both the `autorest-quarkus-api` dependency and the `autorest-quarkus-processor` annotation-processor-path entry to the same reactor version. In a **consumer project** (one that just pulls the released artifacts from a repository), there is no `${project.version}` to inherit — pin both `autorest-quarkus-api` and `autorest-quarkus-processor` to the **same released version number** explicitly, e.g. `1.5.11`. A version mismatch between the API and the processor is not supported.
 
 The order of annotation processors matters: Lombok must run before the Autorest processor (so `@SuperBuilder`-generated code and getters/setters already exist), and MapStruct's processor must run so the generated abstract `Mapper` classes get their `Impl` bodies. The order shown above (Lombok, autorest-quarkus-processor, mapstruct-processor) is the one used by the test module.
 
