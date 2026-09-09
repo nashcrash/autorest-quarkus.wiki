@@ -1,0 +1,112 @@
+# Querying and Filtering
+
+Every generated search/find endpoint (see [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)) accepts a generic `query` parameter for ad-hoc filtering, plus `orderBy`/`orderDirection`/`page`/`limit` for sorting and pagination. This page documents the `query` string format, the `QueryBuilder` helper used to build it, and `FindDTO`, the object that carries all of these together.
+
+## The `query` parameter
+
+`query` is a raw filter string interpreted server-side as a **MongoDB filter document**: it is parsed with `BsonDocument.parse(query)`. Concretely, the string must be the body of a Mongo query document, e.g. `status: "OPEN", amount: {$gte: 100}`.
+
+Because hand-writing this syntax is error-prone, clients are expected to build the `query` string with `QueryBuilder` rather than concatenating Mongo syntax by hand. Note that server-side query interpretation is currently Mongo-only — see the caveat under `getSQLQueryBuilder()` below.
+
+## `QueryBuilder` reference
+
+Source: `io.github.nashcrash.autorest.common.util.QueryBuilder`. All `and*` methods return `this` and can be chained; call `build()` at the end to get the final string.
+
+### Factories
+
+| Method | Signature | Notes |
+|---|---|---|
+| Mongo builder | `public static QueryBuilder getMongoQueryBuilder()` | The builder to use for anything sent to a generated endpoint's `query` parameter, since server-side parsing is Mongo-only. Produces a `{ ... }` Mongo filter document via `build()`. |
+| SQL builder | `public static QueryBuilder getSQLQueryBuilder()` | Builds a SQL `WHERE`-clause fragment instead (e.g. `field = 'value' and other > 1`). It is public API and usable for building your own SQL queries elsewhere in your code, but **do not use it against the generated REST endpoints** — those only parse Mongo-style filter documents. |
+
+### Formatting hooks
+
+| Method | Signature | Purpose |
+|---|---|---|
+| `withDateFormatter` | `public QueryBuilder withDateFormatter(DateTimeFormatter dateFormatter)` | Overrides the formatter used to render `LocalDate` values (default: `DateTimeFormatter.ISO_DATE`). |
+| `withDateTimeFormatter` | `public QueryBuilder withDateTimeFormatter(DateTimeFormatter dateTimeFormatter)` | Overrides the formatter used to render `Instant`/`Date` values (default: `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`). |
+
+### Condition methods
+
+| Method | Signature | Example |
+|---|---|---|
+| `andEq` | `public <T> QueryBuilder andEq(String field, T value)` | `qb.andEq("status", "OPEN")` → `status: "OPEN"` |
+| `andNe` | `public <T> QueryBuilder andNe(String field, T value)` | `qb.andNe("status", "CLOSED")` → `status: {$ne: "CLOSED"}` |
+| `andIn` | `public <T> QueryBuilder andIn(String field, List<T> value)` | `qb.andIn("status", List.of("OPEN", "PENDING"))` → `status: {$in: ["OPEN","PENDING"]}` |
+| `andNotIn` | `public <T> QueryBuilder andNotIn(String field, List<T> value)` | `qb.andNotIn("status", List.of("CLOSED"))` → `status: {$not: {$in: ["CLOSED"]}}` |
+| `andLt` | `public <T> QueryBuilder andLt(String field, T value)` | `qb.andLt("amount", 100)` → `amount: {$lt: 100}` |
+| `andGt` | `public <T> QueryBuilder andGt(String field, T value)` | `qb.andGt("amount", 0)` → `amount: {$gt: 0}` |
+| `andLte` | `public <T> QueryBuilder andLte(String field, T value)` | `qb.andLte("createdAt", someInstant)` → `createdAt: {$lte: ISODate("...")}` |
+| `andGte` | `public <T> QueryBuilder andGte(String field, T value)` | `qb.andGte("createdAt", someInstant)` → `createdAt: {$gte: ISODate("...")}` |
+| `andMatch` | `public <T> QueryBuilder andMatch(String field, String value)` / `andMatch(String field, String value, boolean caseInsensitive)` | `qb.andMatch("name", "acme", true)` → `name: {$regex: "acme", $options: "i"}`. The `caseInsensitive` overload maps to a SQL `ILIKE` (vs. `LIKE`) when using the SQL builder, or adds Mongo's `$options: "i"` when using the Mongo builder. |
+| `andNotMatch` | `public <T> QueryBuilder andNotMatch(String field, String value)` / `andNotMatch(String field, String value, boolean caseInsensitive)` | `qb.andNotMatch("name", "test")` → `name: {$not: {$regex: "test"}}` |
+| `andIsNull` | `public <T> QueryBuilder andIsNull(String field)` | `qb.andIsNull("endDate")` → `endDate: null` |
+| `andIsNotNull` | `public <T> QueryBuilder andIsNotNull(String field)` | `qb.andIsNotNull("endDate")` → `endDate: {$ne: null}` |
+| `andBetween` | `public <T> QueryBuilder andBetween(String field, T valueFrom, T valueTo)` | `qb.andBetween("amount", 10, 20)` → `amount: {$gte: 10, $lte: 20}` |
+| `andNotBetween` | `public <T> QueryBuilder andNotBetween(String field, T valueFrom, T valueTo)` | `qb.andNotBetween("amount", 10, 20)` → `amount: {$not: {$gte: 10, $lte: 20}}` |
+| `andAutoBetween` | `public <T> QueryBuilder andAutoBetween(String field, T valueFrom, T valueTo)` | Same as `andBetween` when both bounds are non-null. If only `valueFrom` is given, it degrades to `andGte` (`{$gte: valueFrom}`); if only `valueTo` is given, it degrades to `andLte` (`{$lte: valueTo}`). Convenient for optional "from/to" filter pairs coming from a search form where either bound may be absent. |
+| `andHistoricalReference` | `public <T> QueryBuilder andHistoricalReference(String startField, String endField, T referenceValue)` | Convenience for temporal-validity queries on [historical entities](Entities-and-DTOs.md): builds `startField <= referenceValue AND (endField > referenceValue OR endField IS NULL)` — i.e. "the record that was valid at this reference instant/date". Internally implemented as `andLte(startField, referenceValue).or(new QueryBuilder(type).andGt(endField, referenceValue), new QueryBuilder(type).andIsNull(endField))`. |
+| `or` | `public QueryBuilder or(QueryBuilder... queryBuilders)` | Combines the given sub-builders with a logical `OR`, wrapped as an `$or` array in Mongo or a parenthesized `( ... )` group in SQL. |
+| `addSegment` | `public QueryBuilder addSegment(String segment)` | Raw escape hatch: appends a literal string segment verbatim into the built query, for anything not covered by the other methods. |
+| `build` | `public String build()` | Renders all accumulated conditions. Mongo builder wraps the result in `{ ... }`; SQL builder returns the bare `WHERE`-clause fragment. |
+| `cleanMatchString` | `public static String cleanMatchString(String value)` | Escapes characters that are special to a `LIKE` pattern or a regular expression (`\\*+[](){}|.^$?%_`) so the given string matches literally instead of being interpreted as a pattern. Use it to sanitize user input before passing it to `andMatch`/`andNotMatch` when you want an exact substring match. |
+
+### Automatic value escaping
+
+Values passed to condition methods are escaped automatically based on their runtime type: `String` is quoted, `Number` and `Boolean` are rendered as-is, `ObjectId` becomes `ObjectId("...")` (Mongo) or a quoted hex string (SQL), `LocalDate`/`Instant`/`Date` are formatted with the configured date/date-time formatter and wrapped as `ISODate("...")` (Mongo) or a quoted literal (SQL), and a `Collection` is escaped element-by-element and comma-joined (used internally by `andIn`/`andNotIn`).
+
+### Combined example
+
+```java
+String query = QueryBuilder.getMongoQueryBuilder()
+        .andEq("status", "OPEN")
+        .andGte("createdAt", startDate)
+        .andLte("createdAt", endDate)
+        .andMatch("customerName", QueryBuilder.cleanMatchString("acme"), true)
+        .build();
+// {status: "OPEN",createdAt: {$gte: ISODate("...")},createdAt: {$lte: ISODate("...")},customerName: {$regex: "acme", $options: "i"}}
+```
+
+Pass this string as the `query` parameter of a search/find endpoint, or as the `query` field of a `FindDTO`.
+
+## `FindDTO` reference
+
+Source: `io.github.nashcrash.autorest.common.entity.FindDTO`. It is the object form of a search request — used both as the set of query parameters on the `GET` search endpoint and as the JSON body on the `POST /find` / `POST /findAndCount` endpoints (see [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)).
+
+```java
+public class FindDTO {
+    public static final String ORDER_DESC = "DESC";
+    public static final String ORDER_ASC = "ASC";
+    public static final String EM_MISSING_ORDER_DIRECTION = "Missing orderDirection";
+    public static final String EM_INSUFFICIENT_ORDER_DIRECTION = "Insufficient orderDirection";
+    public static final Integer DEFAULT_LIMIT = 100;
+    private String query;
+    private String[] orderBy;
+    private String[] orderDirection;
+    private Integer page;
+    private Integer limit;
+
+    public Integer getPage() { ... }
+    public Integer getLimit() { ... }
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `query` | `String` | The `QueryBuilder`-produced filter string described above. |
+| `orderBy` | `String[]` | Field names to sort by, in order of precedence. |
+| `orderDirection` | `String[]` | Direction for each entry in `orderBy`, either `"ASC"` (`ORDER_ASC`) or `"DESC"` (`ORDER_DESC`). Must be the same length as `orderBy`: an empty/missing `orderDirection` while `orderBy` is present raises the error `"Missing orderDirection"` (`EM_MISSING_ORDER_DIRECTION`); a shorter (but non-empty) `orderDirection` array raises `"Insufficient orderDirection"` (`EM_INSUFFICIENT_ORDER_DIRECTION`) — both surfaced to the caller as a validation/bad-request error. |
+| `page` | `Integer` | Zero-based page index. Accessed through the normalizing getter `getPage()`, which returns `0` when `page` is `null` or negative — never a raw negative value. |
+| `limit` | `Integer` | Page size. Accessed through the normalizing getter `getLimit()`, which returns `DEFAULT_LIMIT` (`100`) when `limit` is `null` or `<= 0`. |
+
+### Using `FindDTO`
+
+- On the `GET` search endpoint, the fields are supplied as query parameters (`?query=...&orderBy=field1&orderBy=field2&orderDirection=ASC&orderDirection=DESC&page=0&limit=20`) and the resource method builds a `FindDTO` internally from them.
+- On the `POST /find` and `POST /findAndCount` endpoints, the same fields are supplied as a single JSON request body, which is more convenient for long `query` strings or programmatic clients.
+- `FindDTO` is also the input to aggregation endpoints — see [Aggregate Pipelines](Aggregate-Pipelines.md), which reuses the same `query`/`orderBy`/`orderDirection`/`page`/`limit` semantics for `$match`/`$sort`/`$skip`/`$limit` stages.
+
+## See also
+
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
+- [Aggregate Pipelines](Aggregate-Pipelines.md)
+- [Entities and DTOs](Entities-and-DTOs.md)

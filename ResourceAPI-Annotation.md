@@ -1,0 +1,117 @@
+# The `@ResourceAPI` Annotation
+
+`@ResourceAPI` is the entry point of the library. Put it on an entity class (a subclass of `AbstractEntitySQL` or `AbstractEntityMongo`, see [Entities and DTOs](Entities-and-DTOs.md)) and the annotation processor generates, at compile time, a full CRUD stack for that entity: Repository, Mapper, Service and a JAX-RS resource class exposing it over HTTP.
+
+Source: `io.github.nashcrash.autorest.api.ResourceAPI`.
+
+```java
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.SOURCE) // Active only during compilation
+public @interface ResourceAPI {
+    String basePath();
+
+    Class<? extends AbstractDTO> dto();
+
+    String[] idFields() default {};
+}
+```
+
+The annotation has `RetentionPolicy.SOURCE`: it only exists for the annotation processor to read during compilation and leaves no trace in the compiled bytecode.
+
+## Members
+
+| Member | Type | Required | Default | Purpose |
+|---|---|---|---|---|
+| `basePath()` | `String` | yes | — | The JAX-RS base path for the generated resource, e.g. `"/orders"`. Used as the `@Path` value on the generated `*Resource` class; every generated endpoint is rooted under this path. |
+| `dto()` | `Class<? extends AbstractDTO>` | yes | — | The Data Transfer Object used as the request/response body for every generated endpoint. See [Entities and DTOs](Entities-and-DTOs.md) for the `AbstractDTO` contract and how entity/DTO mapping works. |
+| `idFields()` | `String[]` | no | `{}` (empty array) | Only meaningful for MongoDB entities. When set, the generated Mapper computes a deterministic hash id from the named entity fields instead of relying on a random ULID. See [Identifiers](Identifiers.md) for the full mechanism, encoding, and a worked example. |
+
+## Minimal usage example
+
+```java
+@ResourceAPI(basePath = "/orders", dto = OrderDTO.class, idFields = {"orderCode"})
+@Entity
+public class Order extends AbstractEntityMongo {
+    private String orderCode;
+    // ... other fields
+}
+```
+
+This single annotation causes the processor to generate (in the same package, unless configured otherwise) an `OrderRepository`, `OrderMapper`, `OrderService` and `OrderResource`, wiring them together and exposing `/orders/**` as a REST API that reads/writes `OrderDTO` payloads.
+
+## Generated CRUD endpoints
+
+The generated `*Resource` class extends `AbstractEntityRestResource<ENTITY, DTO>` (blocking) or `AbstractEntityReactiveResource<ENTITY, DTO>` (reactive — see [Reactive APIs and REST Clients](Reactive-and-Client.md)), which in turn implement the `RestResource<DTO>` / `ReactiveResource<DTO>` contracts. Both contracts define the same set of endpoints; the reactive one just wraps every return type in `Uni<T>`.
+
+Blocking contract, `io.github.nashcrash.autorest.common.entity.rest.RestResource<DTO>`:
+
+```java
+public interface RestResource<DTO> {
+    @GET
+    @Path("/{id}")
+    DTO getById(@PathParam("id") String id);
+
+    @GET
+    List<DTO> search(@QueryParam("query") String query,
+                     @QueryParam("orderBy") String[] orderBy,
+                     @QueryParam("orderDirection") String[] orderDirection,
+                     @QueryParam("page") int page,
+                     @QueryParam("limit") int limit);
+
+    @POST
+    @Path("/find")
+    List<DTO> find(@Valid FindDTO dto);
+
+    @POST
+    @Path("/findAndCount")
+    ResultDTO<DTO> findAndCount(@Valid FindDTO dto);
+
+    @POST
+    @ResponseStatus(201)
+    DTO create(@Valid DTO dto);
+
+    @PUT
+    DTO upsert(@Valid DTO dto);
+
+    @PATCH
+    DTO patch(@Valid DTO dto);
+
+    @DELETE
+    @Path("/{id}")
+    void deleteById(@PathParam("id") String id);
+}
+```
+
+The reactive equivalent, `io.github.nashcrash.autorest.common.entity.reactive.ReactiveResource<DTO>`, has identical method names, parameters and HTTP-verb annotations, with every return type wrapped in `io.smallrye.mutiny.Uni<T>` (e.g. `Uni<DTO> getById(...)`, `Uni<Void> deleteById(...)`).
+
+All paths below are relative to the entity's `basePath`:
+
+| Verb | Path | Request | Response | Notes |
+|---|---|---|---|---|
+| `GET` | `/{id}` | path param `id` | `DTO` | Fetch a single resource by id. |
+| `GET` | `/` | query params `query`, `orderBy[]`, `orderDirection[]`, `page`, `limit` | `List<DTO>` | Search/list with filtering, sorting and pagination. See [Querying and Filtering](Querying-and-Filtering.md) for the meaning of each parameter. |
+| `POST` | `/find` | JSON body `FindDTO` | `List<DTO>` | Same search semantics as the `GET` variant, but with the filter/sort/pagination criteria passed as a JSON body instead of query params — useful when `query` is too large or complex for a query string. |
+| `POST` | `/findAndCount` | JSON body `FindDTO` | `ResultDTO<DTO>` | Same search as `find`, but the response also carries the total matching count (`totalCount`) plus the echoed `page`/`limit`, for building paginated UIs. |
+| `POST` | `/` | JSON body `DTO` | `DTO` (HTTP 201) | Create a new resource. Returns `201 Created` with the created representation. |
+| `PUT` | `/` | JSON body `DTO` | `DTO` | Upsert: creates the resource if it doesn't exist, replaces it otherwise. |
+| `PATCH` | `/` | JSON body `DTO` | `DTO` | Partial update: null fields in the request body are ignored, only non-null fields overwrite the existing resource. |
+| `DELETE` | `/{id}` | path param `id` | none | Delete a resource by id. |
+
+If the entity is annotated with `@Aggregate` (see [Aggregate Pipelines](Aggregate-Pipelines.md)), the processor additionally generates `GET`/`POST` aggregation endpoints under the path configured on each `@Aggregate`, alongside the CRUD endpoints described above.
+
+## OpenAPI / Swagger
+
+The generated resource class is a plain JAX-RS resource carrying standard MicroProfile OpenAPI annotations (`@Operation`, `@APIResponse`) on each method. Because of this, Quarkus picks it up automatically: the generated endpoints show up in `/q/openapi` and `/q/swagger-ui` exactly like any hand-written REST resource, with no extra configuration needed by the consumer of the library.
+
+## Skipping generation when a class already exists
+
+If a class with the same fully-qualified name as one of the generated artifacts (Repository, Mapper, Service, Resource) already exists in the project, the processor skips generating it and logs `SKIPPED : Class <fullClassName> already present` instead of failing the build. This lets you hand-write and customize any part of the generated stack. See [Core Concepts](Core-Concepts.md) for the full generation pipeline and override mechanism.
+
+## See also
+
+- [Core Concepts](Core-Concepts.md)
+- [Entities and DTOs](Entities-and-DTOs.md)
+- [Identifiers](Identifiers.md)
+- [Querying and Filtering](Querying-and-Filtering.md)
+- [Reactive APIs and REST Clients](Reactive-and-Client.md)
+- [Aggregate Pipelines](Aggregate-Pipelines.md)
