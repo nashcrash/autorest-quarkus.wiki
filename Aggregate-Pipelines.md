@@ -1,6 +1,6 @@
 # Aggregate Pipelines
 
-`@Aggregate` exposes custom, read-only "reporting" views over an entity's raw documents, built with the MongoDB aggregation framework. It is declared entirely declaratively on the entity, next to [`@ResourceAPI`](ResourceAPI-Annotation.md), and the processor turns it into three extra REST endpoints (and matching client methods, see [Reactive APIs and REST Clients](Reactive-and-Client.md)) backed by a generated `$group`/`$facet` pipeline — no hand-written repository or query code needed.
+`@Aggregate` exposes custom, read-only "reporting" views over an entity's raw documents, built with the MongoDB aggregation framework. It is declared entirely declaratively on the entity, next to [`@ResourceAPI`](ResourceAPI-Annotation), and the processor turns it into three extra REST endpoints (and matching client methods, see [Reactive APIs and REST Clients](Reactive-and-Client)) backed by a generated `$group`/`$facet` pipeline — no hand-written repository or query code needed.
 
 This is a **MongoDB-only** feature. The generated SQL service implementations (`AbstractEntityRestSqlService`, `AbstractEntityReactiveSqlService`) implement `aggregate`/`aggregateAndCount` by throwing `NotImplementedException`; only the Mongo services (`AbstractEntityRestMongoService`, `AbstractEntityReactiveMongoService`) actually build and run the pipeline, via `com.mongodb.client.MongoCollection#aggregate`.
 
@@ -105,11 +105,11 @@ A `null` accumulator type also throws `IllegalArgumentException("Accumulator typ
 
 ## Generated endpoints
 
-For every `@Aggregate` on an entity, `AutoResourceGenerator` adds three methods to the generated `*Resource` class (and `AutoClientGenerator` mirrors them on the generated `*Client` interface, see [Reactive APIs and REST Clients](Reactive-and-Client.md)):
+For every `@Aggregate` on an entity, `AutoResourceGenerator` adds three methods to the generated `*Resource` class (and `AutoClientGenerator` mirrors them on the generated `*Client` interface, see [Reactive APIs and REST Clients](Reactive-and-Client)):
 
 | Method | Verb | Path | Request | Response (blocking / `@Reactive`) |
 |---|---|---|---|---|
-| `<name>Get` | `GET` | `{path}` | query params `query`, `orderBy[]`, `orderDirection[]`, `page`, `limit` (same shape as the CRUD `search` endpoint, see [Querying and Filtering](Querying-and-Filtering.md)) | `List<Dto>` / `Uni<List<Dto>>` |
+| `<name>Get` | `GET` | `{path}` | query params `query`, `orderBy[]`, `orderDirection[]`, `page`, `limit` (same shape as the CRUD `search` endpoint, see [Querying and Filtering](Querying-and-Filtering)) | `List<Dto>` / `Uni<List<Dto>>` |
 | `<name>Post` | `POST` | `{path}` | JSON body `FindDTO` | `List<Dto>` / `Uni<List<Dto>>` |
 | `<name>AndCountPost` | `POST` | `{path}AndCount` | JSON body `FindDTO` | `ResultDTO<Dto>` / `Uni<ResultDTO<Dto>>` |
 
@@ -132,7 +132,7 @@ public static List<Bson> aggregate(
 
 Stage by stage:
 
-1. **Match** — if `findDTO.getQuery()` is non-empty, `Aggregates.match(BsonDocument.parse(findDTO.getQuery()))` filters the raw collection first (same free-form Mongo query filter used by the regular `find`/`search` endpoints — see [Querying and Filtering](Querying-and-Filtering.md)).
+1. **Match** — if `findDTO.getQuery()` is non-empty, `Aggregates.match(BsonDocument.parse(findDTO.getQuery()))` filters the raw collection first (same free-form Mongo query filter used by the regular `find`/`search` endpoints — see [Querying and Filtering](Querying-and-Filtering)).
 2. **Sort (pre-group)** — only added if `elementsKey` (i.e. `elements()`) is set, to give a deterministic order to the documents that will be pushed into the `elements` array.
 3. **Unwind** — only added if `unwindFields` (i.e. `unwind()`) is set: `Aggregates.unwind("$" + originalField)` (the `$` prefix is added automatically if missing).
 4. **Group** — `Aggregates.group(groupId, accumulators)`, where `groupId` is a `Document` built from every `groupBy` pair (`targetField -> "$originalField"`), and `accumulators` is one `BsonField` per `aggregateBy` entry plus, if `elementsKey` is set, an extra `Accumulators.push(elementsKey, "$$ROOT")`.
@@ -214,6 +214,6 @@ This generates, on `MovementResource` (and, with `@ResourceClient`, on `Movement
 
 ## See also
 
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Querying and Filtering](Querying-and-Filtering.md)
-- [Reactive APIs and REST Clients](Reactive-and-Client.md)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Querying and Filtering](Querying-and-Filtering)
+- [Reactive APIs and REST Clients](Reactive-and-Client)

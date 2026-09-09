@@ -1,6 +1,6 @@
 # Reactive APIs and REST Clients
 
-This page covers two independent, opt-in annotations that sit next to [`@ResourceAPI`](ResourceAPI-Annotation.md) on an entity: `@Reactive`, which switches the generated stack from blocking to Mutiny-reactive, and `@ResourceClient`, which additionally generates a MicroProfile REST Client interface for calling the resource from another service.
+This page covers two independent, opt-in annotations that sit next to [`@ResourceAPI`](ResourceAPI-Annotation) on an entity: `@Reactive`, which switches the generated stack from blocking to Mutiny-reactive, and `@ResourceClient`, which additionally generates a MicroProfile REST Client interface for calling the resource from another service.
 
 Both are declared in `io.github.nashcrash.autorest.api` and both have `RetentionPolicy.RUNTIME` (unlike `@ResourceAPI`, which is source-only), because the generated reactive base classes and the `CustomClientHeaderFactory`/`CustomClientExceptionMapper` providers need them to still be inspectable at runtime by CDI/JAX-RS.
 
@@ -90,7 +90,7 @@ public Uni<ResultDTO<DTO>> findAndCount(@Valid FindDTO dto) {
 
 This is strictly better than the blocking version's sequential `count()` then `search()` calls: both operations run concurrently and the result is assembled only once both complete.
 
-If the entity also has `@Aggregate` endpoints (see [Aggregate Pipelines](Aggregate-Pipelines.md)), those are reactive too: the processor's `AutoResourceGenerator` wraps their `List<Dto>` / `ResultDTO<Dto>` return types in `Uni<...>` whenever `genericRestApiDTO.isReactive()` is true.
+If the entity also has `@Aggregate` endpoints (see [Aggregate Pipelines](Aggregate-Pipelines)), those are reactive too: the processor's `AutoResourceGenerator` wraps their `List<Dto>` / `ResultDTO<Dto>` return types in `Uni<...>` whenever `genericRestApiDTO.isReactive()` is true.
 
 ### The PATCH exception
 
@@ -157,7 +157,7 @@ If that property is missing, client injection fails at startup with a MicroProfi
 
 ### What the generated `<Entity>Client` interface looks like
 
-`AutoClientGenerator` builds the client by copying every method (name, JAX-RS annotations, parameter annotations) from the entity's `RestResource<DTO>` or `ReactiveResource<DTO>` contract — whichever applies depending on `@Reactive` — substituting the generic `DTO` type parameter with the entity's concrete DTO class, and adds one method per `@Aggregate` endpoint declared on the entity (see [Aggregate Pipelines](Aggregate-Pipelines.md)). The result is a plain interface, not an implementation — RESTEasy Reactive's REST Client extension provides the runtime proxy.
+`AutoClientGenerator` builds the client by copying every method (name, JAX-RS annotations, parameter annotations) from the entity's `RestResource<DTO>` or `ReactiveResource<DTO>` contract — whichever applies depending on `@Reactive` — substituting the generic `DTO` type parameter with the entity's concrete DTO class, and adds one method per `@Aggregate` endpoint declared on the entity (see [Aggregate Pipelines](Aggregate-Pipelines)). The result is a plain interface, not an implementation — RESTEasy Reactive's REST Client extension provides the runtime proxy.
 
 Class-level annotations added by the generator:
 
@@ -208,7 +208,7 @@ public class CustomClientHeaderFactory implements ClientHeadersFactory {
 }
 ```
 
-Registered via `@RegisterClientHeaders` on every generated client, it copies every entry captured in the request-scoped `ContextBean` (auth token, custom `x-*` headers, etc.) onto every outgoing call made through that client — with zero code required from the consumer. See [Context and Headers](Context-and-Headers.md) for the full mechanism of how `ContextBean` gets populated in the first place.
+Registered via `@RegisterClientHeaders` on every generated client, it copies every entry captured in the request-scoped `ContextBean` (auth token, custom `x-*` headers, etc.) onto every outgoing call made through that client — with zero code required from the consumer. See [Context and Headers](Context-and-Headers) for the full mechanism of how `ContextBean` gets populated in the first place.
 
 ### `CustomClientExceptionMapper`
 
@@ -242,7 +242,7 @@ public class CustomClientExceptionMapper implements ResponseExceptionMapper<Runt
 }
 ```
 
-Registered via `@RegisterProvider`, it intercepts any response with status `>= 400` from the downstream service and turns it into a `jakarta.ws.rs.WebApplicationException` whose message is the raw response body (or a fallback string if the body can't be read). This lets calling code catch and handle a remote failure exactly like a local one, instead of dealing with a raw `Response` or a generic client exception. See [Exception Handling and Strategy](Exception-Handling-and-Strategy.md) for how this fits into the library's overall exception model.
+Registered via `@RegisterProvider`, it intercepts any response with status `>= 400` from the downstream service and turns it into a `jakarta.ws.rs.WebApplicationException` whose message is the raw response body (or a fallback string if the body can't be read). This lets calling code catch and handle a remote failure exactly like a local one, instead of dealing with a raw `Response` or a generic client exception. See [Exception Handling and Strategy](Exception-Handling-and-Strategy) for how this fits into the library's overall exception model.
 
 ### Usage example
 
@@ -262,8 +262,8 @@ public OrderDTO getOrder(String id) {
 
 ## See also
 
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Core Concepts](Core-Concepts.md)
-- [Aggregate Pipelines](Aggregate-Pipelines.md)
-- [Context and Headers](Context-and-Headers.md)
-- [Exception Handling and Strategy](Exception-Handling-and-Strategy.md)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Core Concepts](Core-Concepts)
+- [Aggregate Pipelines](Aggregate-Pipelines)
+- [Context and Headers](Context-and-Headers)
+- [Exception Handling and Strategy](Exception-Handling-and-Strategy)

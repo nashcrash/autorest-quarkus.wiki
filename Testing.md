@@ -4,7 +4,7 @@
 
 ## Goal
 
-For a typical CRUD resource generated via [`@ResourceAPI`](ResourceAPI-Annotation.md), you'd otherwise write a JUnit method per scenario (get, find, create, update, patch, delete, ...), each with its own REST-assured `given()/when()/then()` chain and JSON fixture wiring. This module inverts that: you write **one** `@QuarkusTest` class (with almost no code) plus a list of test cases in YAML, each case describing a request and the expected response. The engine (`AbstractTestEngine`) turns that list into a single parameterized-style JUnit test that iterates and executes every case.
+For a typical CRUD resource generated via [`@ResourceAPI`](ResourceAPI-Annotation), you'd otherwise write a JUnit method per scenario (get, find, create, update, patch, delete, ...), each with its own REST-assured `given()/when()/then()` chain and JSON fixture wiring. This module inverts that: you write **one** `@QuarkusTest` class (with almost no code) plus a list of test cases in YAML, each case describing a request and the expected response. The engine (`AbstractTestEngine`) turns that list into a single parameterized-style JUnit test that iterates and executes every case.
 
 ## Setup: adding the dependency
 
@@ -192,7 +192,7 @@ INSERT INTO product (id, code, name, price) VALUES (2, 'SKU456', 'Gadget', 19.99
 
 ## Full worked recipe
 
-This mirrors the actual example under `autorest-quarkus-test/src/test`, built around the `Entity` class ([`@ResourceAPI(basePath = "/entity", dto = EntityDTO.class, idFields = {"eventCode"})`](ResourceAPI-Annotation.md), a Mongo entity with `eventCode`, `transactionType`, `value`, and a `List<SubEntity> movements`).
+This mirrors the actual example under `autorest-quarkus-test/src/test`, built around the `Entity` class ([`@ResourceAPI(basePath = "/entity", dto = EntityDTO.class, idFields = {"eventCode"})`](ResourceAPI-Annotation), a Mongo entity with `eventCode`, `transactionType`, `value`, and a `List<SubEntity> movements`).
 
 **1. Declare a `@ConfigMapping` extension of `TestCasesProperties` per entity:**
 
@@ -267,7 +267,7 @@ public class EngineTest extends AbstractTestEngine {
 
 ### How `x-custom-username` flows into the response
 
-The `create` and `patch` cases above set `headers: x-custom-username=TEST`. This custom header is read by the generated resource's context/audit handling (see [Context and Headers](Context-and-Headers.md)) and used to populate the entity's audit fields — `insertionUser`/`lastModifiedUser` — on [`AbstractDTO`](Entities-and-DTOs.md). The fixtures illustrate this well: `expected_create.json` simply **omits** `id`/`insertionUser`/`lastModifiedUser` altogether (thanks to the lenient `jsonMatcher`, an omitted expected field is never checked, which is convenient since a freshly-generated id can't be predicted ahead of time), while `expected_patch.json` explicitly asserts the real audit values populated from the header:
+The `create` and `patch` cases above set `headers: x-custom-username=TEST`. This custom header is read by the generated resource's context/audit handling (see [Context and Headers](Context-and-Headers)) and used to populate the entity's audit fields — `insertionUser`/`lastModifiedUser` — on [`AbstractDTO`](Entities-and-DTOs). The fixtures illustrate this well: `expected_create.json` simply **omits** `id`/`insertionUser`/`lastModifiedUser` altogether (thanks to the lenient `jsonMatcher`, an omitted expected field is never checked, which is convenient since a freshly-generated id can't be predicted ahead of time), while `expected_patch.json` explicitly asserts the real audit values populated from the header:
 
 ```json
 {
@@ -285,7 +285,7 @@ Because `jsonMatcher` is lenient about extra/omitted actual fields but strict ab
 
 ## See also
 
-- [Getting Started](Getting-Started.md)
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Context and Headers](Context-and-Headers.md)
-- [Entities and DTOs](Entities-and-DTOs.md)
+- [Getting Started](Getting-Started)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Context and Headers](Context-and-Headers)
+- [Entities and DTOs](Entities-and-DTOs)

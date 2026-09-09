@@ -6,15 +6,15 @@ Autorest Quarkus is built around one annotation processor, `AutoRestProcessor` (
 
 You write two plain classes:
 
-- **An entity** — extends one of the four abstract entity base classes (`AbstractEntitySQL`, `AbstractEntityMongo`, `AbstractEntityHistoricalSQL`, `AbstractEntityHistoricalMongo`), described in detail in [Entities and DTOs](Entities-and-DTOs.md).
-- **A DTO** — extends one of the two abstract DTO base classes (`AbstractDTO`, `AbstractHistoricalDTO`), also described in [Entities and DTOs](Entities-and-DTOs.md).
+- **An entity** — extends one of the four abstract entity base classes (`AbstractEntitySQL`, `AbstractEntityMongo`, `AbstractEntityHistoricalSQL`, `AbstractEntityHistoricalMongo`), described in detail in [Entities and DTOs](Entities-and-DTOs).
+- **A DTO** — extends one of the two abstract DTO base classes (`AbstractDTO`, `AbstractHistoricalDTO`), also described in [Entities and DTOs](Entities-and-DTOs).
 
 You annotate the entity with:
 
-- `@ResourceAPI(basePath, dto, idFields = {...})` (required) — declares the REST base path and the DTO to map to/from. Full reference: [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md).
-- `@Reactive` (optional) — generates a reactive (Mutiny `Uni`-based) resource/service instead of a blocking one. See [Reactive APIs and REST Clients](Reactive-and-Client.md).
-- `@ResourceClient(configKey)` (optional) — additionally generates a REST client interface for calling this resource from another service. See [Reactive APIs and REST Clients](Reactive-and-Client.md).
-- `@Aggregate(...)` (optional, repeatable) — declares a MongoDB aggregation-pipeline endpoint. See [Aggregate Pipelines](Aggregate-Pipelines.md).
+- `@ResourceAPI(basePath, dto, idFields = {...})` (required) — declares the REST base path and the DTO to map to/from. Full reference: [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
+- `@Reactive` (optional) — generates a reactive (Mutiny `Uni`-based) resource/service instead of a blocking one. See [Reactive APIs and REST Clients](Reactive-and-Client).
+- `@ResourceClient(configKey)` (optional) — additionally generates a REST client interface for calling this resource from another service. See [Reactive APIs and REST Clients](Reactive-and-Client).
+- `@Aggregate(...)` (optional, repeatable) — declares a MongoDB aggregation-pipeline endpoint. See [Aggregate Pipelines](Aggregate-Pipelines).
 - `@Consumer` (optional) — marks the entity as backed by a reactive-messaging consumer.
 
 ## What `AutoRestProcessor` does
@@ -30,7 +30,7 @@ public class AutoRestProcessor extends AbstractProcessor
 Its `process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv)` method iterates every element annotated with `@ResourceAPI` and calls `processElement(TypeElement entityElement)` for each one. `processElement` performs these steps, in order:
 
 1. **Validate the database type.** `validateElement(TypeElement typeElement)` checks, via `processingEnv.getTypeUtils().isAssignable(...)`, whether the entity is assignable to `AbstractEntitySQL` or `AbstractEntityMongo`. If neither matches, it throws `IOException("@ResourceAPI can only be used on classes that extend AbstractEntity")`, which the caller turns into a compiler error. The result (`DatabaseType.SQL` or `DatabaseType.NOSQL`) drives which repository/resource superclass gets generated.
-2. **Validate Lombok builder usage.** `checkLombokBuilder(TypeElement element)` is called once for the entity and once for the DTO. If the class has a non-`Object` superclass and uses `lombok.Builder` instead of `lombok.experimental.SuperBuilder`, it emits a compiler error (see [Getting Started](Getting-Started.md) for the exact message and rationale).
+2. **Validate Lombok builder usage.** `checkLombokBuilder(TypeElement element)` is called once for the entity and once for the DTO. If the class has a non-`Object` superclass and uses `lombok.Builder` instead of `lombok.experimental.SuperBuilder`, it emits a compiler error (see [Getting Started](Getting-Started) for the exact message and rationale).
 3. **Read the companion annotations.** It reads `@Reactive`, `@Consumer`, `@ResourceClient` and all repeated `@Aggregate` occurrences off the entity, and resolves the DTO `TypeElement` for the main mapping and for each `@Aggregate`.
 4. **Assemble a `GenericRestApiDTO`** — an internal descriptor (base path, package, entity/DTO type names, database type, reactive/consumer/client flags, `idFields`, aggregate descriptors) that is passed to each generator.
 5. **Generate classes, in this fixed order**, each gated by `checkExists(...)`:
@@ -81,8 +81,8 @@ flowchart TD
 
 ## See also
 
-- [Entities and DTOs](Entities-and-DTOs.md)
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Reactive APIs and REST Clients](Reactive-and-Client.md)
-- [Aggregate Pipelines](Aggregate-Pipelines.md)
-- [Getting Started](Getting-Started.md)
+- [Entities and DTOs](Entities-and-DTOs)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Reactive APIs and REST Clients](Reactive-and-Client)
+- [Aggregate Pipelines](Aggregate-Pipelines)
+- [Getting Started](Getting-Started)

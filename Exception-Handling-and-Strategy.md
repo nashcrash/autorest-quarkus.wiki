@@ -86,7 +86,7 @@ This is a JAX-RS `ExceptionMapper<Throwable>` — it catches **every** exception
 1. Builds an initial `FailureMessageDTO` with just `timestamp = Instant.now()`.
 2. Iterates the CDI beans injected as `Instance<ExceptionStrategy<? extends Throwable>> strategies` (every `@ApplicationScoped`/CDI bean implementing `ExceptionStrategy` is automatically part of this `Instance`). For each strategy, it checks `strategy.getExceptionClass().isInstance(e)`; on the **first** match it calls `strategy.handle(e, failureMessageDTO)`, replaces `failureMessageDTO` with the result, and stops iterating (`break`).
 3. **Fallback**: if no strategy matched, the mapper builds the response itself — `status = 500`, `error = "Internal Server Error"`, `message = e.getMessage()`. This is the behavior for any exception type that no registered `ExceptionStrategy` declares.
-4. Regardless of which path was taken, `failureMessageDTO.setPath(contextBean.get("path"))` stamps the request path from `ContextBean` (see [Context and Headers](Context-and-Headers.md) for what `ContextBean` is and how `"path"` gets populated — not duplicated here).
+4. Regardless of which path was taken, `failureMessageDTO.setPath(contextBean.get("path"))` stamps the request path from `ContextBean` (see [Context and Headers](Context-and-Headers) for what `ContextBean` is and how `"path"` gets populated — not duplicated here).
 5. Logs the DTO and the original exception (`log.error(...)`), then returns a `Response` with the DTO's `status` code, `MediaType.APPLICATION_JSON`, and the DTO as the entity.
 
 ### `ExceptionStrategy<T extends Throwable>`
@@ -222,5 +222,5 @@ public BigDecimal price(Product product) {
 
 ## See also
 
-- [Context and Headers](Context-and-Headers.md)
-- [Validation](Validation.md)
+- [Context and Headers](Context-and-Headers)
+- [Validation](Validation)

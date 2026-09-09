@@ -1,6 +1,6 @@
 # Context and Headers
 
-The library propagates per-request context — auth token, username, transaction id, any other custom header — across the whole call chain: inbound HTTP request → business logic (resources/services) → any outbound call made through a generated [`@ResourceClient`](Reactive-and-Client.md) client. None of this requires manual header plumbing in consumer code: two JAX-RS filters capture the context on the way in, a `ClientHeadersFactory` replays it on the way out.
+The library propagates per-request context — auth token, username, transaction id, any other custom header — across the whole call chain: inbound HTTP request → business logic (resources/services) → any outbound call made through a generated [`@ResourceClient`](Reactive-and-Client) client. None of this requires manual header plumbing in consumer code: two JAX-RS filters capture the context on the way in, a `ClientHeadersFactory` replays it on the way out.
 
 All classes below live in `io.github.nashcrash.autorest.common.context` (and `common.client` for the outbound factory).
 
@@ -60,7 +60,7 @@ public enum ContextHeader {
 |---|---|---|
 | `ACCEPT` | `Accept` | Standard `Accept` header, captured into context like any other. |
 | `AUTHORIZATION` | `Authorization` | The bearer/basic auth credential of the inbound request. |
-| `X_USERNAME` | `x-custom-username` | Custom header carrying the calling user's username — this is also the field the audit columns on `AbstractDTO`/`AbstractEntity` are populated from (see [Entities and DTOs](Entities-and-DTOs.md)). |
+| `X_USERNAME` | `x-custom-username` | Custom header carrying the calling user's username — this is also the field the audit columns on `AbstractDTO`/`AbstractEntity` are populated from (see [Entities and DTOs](Entities-and-DTOs)). |
 | `X_TRANSACTION_ID` | `x-custom-transactionId` | Custom header carrying a transaction/correlation id, for tracing a logical operation across services. |
 
 `fromString(value)` does a case-insensitive lookup by header value and throws `IllegalArgumentException("Invalid ContextHeader: " + value)` if there is no match — `ContextFilter` relies on this to fall back to the raw header name for anything not in this enum.
@@ -130,7 +130,7 @@ Symmetrically, for every `required.param.<name>=<regex>` entry, a missing/blank 
 throw new CustomException(Response.Status.BAD_REQUEST, "Missing required parameter: " + entry.getKey());
 ```
 
-`CustomException(Response.Status, String)` (see [Exception Handling and Strategy](Exception-Handling-and-Strategy.md)) is mapped to an HTTP response using that status and message — so a caller that omits a required header/param on a matching route gets back **400 Bad Request** with body/message exactly `"Missing required header: <name>"` or `"Missing required parameter: <name>"`.
+`CustomException(Response.Status, String)` (see [Exception Handling and Strategy](Exception-Handling-and-Strategy)) is mapped to an HTTP response using that status and message — so a caller that omits a required header/param on a matching route gets back **400 Bad Request** with body/message exactly `"Missing required header: <name>"` or `"Missing required parameter: <name>"`.
 
 Example `application.properties`:
 
@@ -147,7 +147,7 @@ With this configuration: any `POST` request whose path starts with `/orders` mus
 
 ## `CustomClientHeaderFactory`
 
-Source: `io.github.nashcrash.autorest.common.client.CustomClientHeaderFactory`. When a generated [`@ResourceClient`](Reactive-and-Client.md) is used to call another service, this factory (registered via `@RegisterClientHeaders` on every generated client) injects the same `ContextBean` and copies every entry from `contextBean.getAll()` onto the outgoing request's headers — so the auth token, `x-custom-username`, `x-custom-transactionId`, and any other captured header are forwarded downstream automatically, with no extra code in the calling service. See [Reactive APIs and REST Clients](Reactive-and-Client.md) for how the generated client and its providers are wired together.
+Source: `io.github.nashcrash.autorest.common.client.CustomClientHeaderFactory`. When a generated [`@ResourceClient`](Reactive-and-Client) is used to call another service, this factory (registered via `@RegisterClientHeaders` on every generated client) injects the same `ContextBean` and copies every entry from `contextBean.getAll()` onto the outgoing request's headers — so the auth token, `x-custom-username`, `x-custom-transactionId`, and any other captured header are forwarded downstream automatically, with no extra code in the calling service. See [Reactive APIs and REST Clients](Reactive-and-Client) for how the generated client and its providers are wired together.
 
 ## Request-to-downstream-call flow
 
@@ -176,6 +176,6 @@ sequenceDiagram
 
 ## See also
 
-- [Exception Handling and Strategy](Exception-Handling-and-Strategy.md)
-- [Entities and DTOs](Entities-and-DTOs.md)
-- [Reactive APIs and REST Clients](Reactive-and-Client.md)
+- [Exception Handling and Strategy](Exception-Handling-and-Strategy)
+- [Entities and DTOs](Entities-and-DTOs)
+- [Reactive APIs and REST Clients](Reactive-and-Client)

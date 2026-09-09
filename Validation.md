@@ -140,7 +140,7 @@ If none of the configured patterns parse the input, `MultipleDateTimeFormatParse
 throw new CustomException(Response.Status.BAD_REQUEST, MessageFormat.format(message, referenceDate));
 ```
 
-See [Exception Handling and Strategy](Exception-Handling-and-Strategy.md) for how `CustomException` is turned into a JSON error response.
+See [Exception Handling and Strategy](Exception-Handling-and-Strategy) for how `CustomException` is turned into a JSON error response.
 
 ### Usage example
 
@@ -153,5 +153,5 @@ Accepts `"2026-09-09"`, `"09/09/2026"`, or `"2026-09-09@T14:30:00"` as valid inp
 
 ## See also
 
-- [Entities and DTOs](Entities-and-DTOs.md)
-- [Exception Handling and Strategy](Exception-Handling-and-Strategy.md)
+- [Entities and DTOs](Entities-and-DTOs)
+- [Exception Handling and Strategy](Exception-Handling-and-Strategy)

@@ -79,7 +79,7 @@ The order of annotation processors matters: Lombok must run before the Autorest 
 
 ## Prerequisite: `@SuperBuilder`, not `@Builder`
 
-If your entity or DTO extends a non-`Object` superclass (which is always the case here, since they extend one of the abstract base classes described in [Entities and DTOs](Entities-and-DTOs.md)), it must be annotated with `lombok.experimental.SuperBuilder`, not plain `lombok.Builder`.
+If your entity or DTO extends a non-`Object` superclass (which is always the case here, since they extend one of the abstract base classes described in [Entities and DTOs](Entities-and-DTOs)), it must be annotated with `lombok.experimental.SuperBuilder`, not plain `lombok.Builder`.
 
 This is enforced at compile time by `AutoRestProcessor.checkLombokBuilder(TypeElement element)` (`C:\prj\lutech\autorest\autorest-quarkus-processor\src\main\java\io\github\nashcrash\autorest\processor\AutoRestProcessor.java`). For both the entity and the DTO, it inspects the annotation mirrors on the class: if the class has a non-`Object` superclass and is annotated with `lombok.Builder` but not `lombok.experimental.SuperBuilder`, the processor emits a compile error:
 
@@ -154,7 +154,7 @@ public class ProductDTO extends AbstractDTO {
 }
 ```
 
-`@ResourceAPI(basePath, dto)` (`io.github.nashcrash.autorest.api.ResourceAPI`) is the only annotation that triggers code generation. `basePath()` is the JAX-RS base path for the generated REST controller; `dto()` points to the DTO class used for request/response bodies. See [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md) for the full annotation reference, including the optional `idFields()` attribute.
+`@ResourceAPI(basePath, dto)` (`io.github.nashcrash.autorest.api.ResourceAPI`) is the only annotation that triggers code generation. `basePath()` is the JAX-RS base path for the generated REST controller; `dto()` points to the DTO class used for request/response bodies. See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the full annotation reference, including the optional `idFields()` attribute.
 
 ## What gets generated
 
@@ -165,7 +165,7 @@ At compile time, `AutoRestProcessor` picks up the `@ResourceAPI`-annotated `Prod
 - `ProductService` — the service layer wrapping the repository and mapper with CRUD logic.
 - `ProductResource` — the JAX-RS controller exposing the CRUD endpoints under `/products`.
 
-Nothing is written back into your source tree — these classes land in `target/generated-sources/annotations` and are compiled as part of the build. For the full generation mechanism (validation steps, the override/skip behavior, and the companion annotations `@Reactive`, `@ResourceClient`, `@Aggregate`, `@Consumer`), see [Core Concepts](Core-Concepts.md).
+Nothing is written back into your source tree — these classes land in `target/generated-sources/annotations` and are compiled as part of the build. For the full generation mechanism (validation steps, the override/skip behavior, and the companion annotations `@Reactive`, `@ResourceClient`, `@Aggregate`, `@Consumer`), see [Core Concepts](Core-Concepts).
 
 ## Running it
 
@@ -175,11 +175,11 @@ With Quarkus dev mode:
 mvn quarkus:dev
 ```
 
-Once the application starts, `ProductResource` is live under the `basePath` you declared (`/products` in this example), exposing the standard CRUD endpoints (create, get by id, list/query, update, delete). See [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md) for the exact endpoint list and request/response shapes, and [Querying and Filtering](Querying-and-Filtering.md) for the list/search endpoint's query parameters.
+Once the application starts, `ProductResource` is live under the `basePath` you declared (`/products` in this example), exposing the standard CRUD endpoints (create, get by id, list/query, update, delete). See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the exact endpoint list and request/response shapes, and [Querying and Filtering](Querying-and-Filtering) for the list/search endpoint's query parameters.
 
 ## See also
 
-- [Core Concepts](Core-Concepts.md)
-- [Entities and DTOs](Entities-and-DTOs.md)
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Identifiers](Identifiers.md)
+- [Core Concepts](Core-Concepts)
+- [Entities and DTOs](Entities-and-DTOs)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Identifiers](Identifiers)

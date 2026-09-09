@@ -14,7 +14,7 @@ Every entity and DTO used with Autorest Quarkus extends one of a small set of ab
 | `AbstractDTO` | DTO | — | no | `String id`, `insertionUser`, `lastModifiedUser`, `insertionDate` (`Instant`), `lastModifiedDate` (`Instant`) |
 | `AbstractHistoricalDTO` | DTO | — | yes | extends `AbstractDTO`, adds `startValidityDate`, `endValidityDate` (`Instant`) |
 
-All six classes are annotated with Lombok `@Data`, `@NoArgsConstructor`, `@AllArgsConstructor`, `@FieldNameConstants` and `@SuperBuilder(toBuilder = true)`; every subclass additionally carries `@EqualsAndHashCode(callSuper = true)`. This is the annotation set your own entity/DTO classes must mirror (see [Getting Started](Getting-Started.md) for why `@SuperBuilder` specifically is mandatory).
+All six classes are annotated with Lombok `@Data`, `@NoArgsConstructor`, `@AllArgsConstructor`, `@FieldNameConstants` and `@SuperBuilder(toBuilder = true)`; every subclass additionally carries `@EqualsAndHashCode(callSuper = true)`. This is the annotation set your own entity/DTO classes must mirror (see [Getting Started](Getting-Started) for why `@SuperBuilder` specifically is mandatory).
 
 `AbstractEntityHistorical` (`io.github.nashcrash.autorest.common.entity.AbstractEntityHistorical`) is a plain interface, not a base class:
 
@@ -113,14 +113,14 @@ public void addExtraEntityData(@MappingTarget ENTITY entity) {
 
 Concretely, on every mapping into an entity:
 
-- **`insertionUser`** is set from the `x-custom-username` request header (`ContextHeader.X_USERNAME`, read via the request-scoped `ContextBean`) — but only if it isn't already set, so it's not overwritten on updates. See [Context and Headers](Context-and-Headers.md) for how `ContextBean` and header propagation work.
+- **`insertionUser`** is set from the `x-custom-username` request header (`ContextHeader.X_USERNAME`, read via the request-scoped `ContextBean`) — but only if it isn't already set, so it's not overwritten on updates. See [Context and Headers](Context-and-Headers) for how `ContextBean` and header propagation work.
 - **`lastModifiedUser`** is always overwritten with the current username, on every mapping (create or update).
 - **`insertionDate`** is set to `Instant.now()` only if it's currently `null` (so it's stamped once, on creation).
 - **`lastModifiedDate`** is always overwritten with `Instant.now()`.
 - **`startValidityDate`** — if the entity implements `AbstractEntityHistorical` — is set to `Instant.now()` only if it's currently `null`.
 - **The Mongo `id`** — if the entity is an `AbstractEntityMongo` and its id is currently `null` — is assigned a random ULID via `IdUtils.randomULID()`.
 
-This last point has one important exception: if you declared `@ResourceAPI(idFields = {...})`, the processor-generated `<Entity>Mapper` subclass overrides this behavior and computes a **deterministic** id via `IdUtils.generateId(...)` from the named fields instead of a random ULID. That mechanism (hash-based logical ids, collision behavior, `IdUtils`'s full API) is covered in [Identifiers](Identifiers.md) — this page only covers the default (random-id) path.
+This last point has one important exception: if you declared `@ResourceAPI(idFields = {...})`, the processor-generated `<Entity>Mapper` subclass overrides this behavior and computes a **deterministic** id via `IdUtils.generateId(...)` from the named fields instead of a random ULID. That mechanism (hash-based logical ids, collision behavior, `IdUtils`'s full API) is covered in [Identifiers](Identifiers) — this page only covers the default (random-id) path.
 
 ## Example: a SQL + historical entity/DTO pair
 
@@ -187,7 +187,7 @@ Because `PriceListEntry` extends `AbstractEntityHistoricalSQL`, which implements
 
 ## See also
 
-- [Identifiers](Identifiers.md)
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Core Concepts](Core-Concepts.md)
-- [Context and Headers](Context-and-Headers.md)
+- [Identifiers](Identifiers)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Core Concepts](Core-Concepts)
+- [Context and Headers](Context-and-Headers)

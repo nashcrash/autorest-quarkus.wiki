@@ -1,10 +1,10 @@
 # Identifiers
 
-How the id (primary key) of an entity is generated depends on which base class it extends. This page covers both the SQL and MongoDB strategies, and the `IdUtils` helper that powers the MongoDB logical-id feature exposed by [`@ResourceAPI`](ResourceAPI-Annotation.md)'s `idFields()`.
+How the id (primary key) of an entity is generated depends on which base class it extends. This page covers both the SQL and MongoDB strategies, and the `IdUtils` helper that powers the MongoDB logical-id feature exposed by [`@ResourceAPI`](ResourceAPI-Annotation)'s `idFields()`.
 
 ## SQL entities: database auto-increment
 
-SQL entities extend `AbstractEntitySQL` (see [Entities and DTOs](Entities-and-DTOs.md)), whose id field is declared as:
+SQL entities extend `AbstractEntitySQL` (see [Entities and DTOs](Entities-and-DTOs)), whose id field is declared as:
 
 ```java
 @Id
@@ -94,5 +94,5 @@ producing a stable id such as `U0tVMTIzfExJU1QwMQ==`. Given that string, `IdUtil
 
 ## See also
 
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Entities and DTOs](Entities-and-DTOs.md)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Entities and DTOs](Entities-and-DTOs)

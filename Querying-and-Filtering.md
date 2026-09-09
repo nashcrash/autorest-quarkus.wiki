@@ -1,6 +1,6 @@
 # Querying and Filtering
 
-Every generated search/find endpoint (see [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)) accepts a generic `query` parameter for ad-hoc filtering, plus `orderBy`/`orderDirection`/`page`/`limit` for sorting and pagination. This page documents the `query` string format, the `QueryBuilder` helper used to build it, and `FindDTO`, the object that carries all of these together.
+Every generated search/find endpoint (see [`@ResourceAPI` Annotation](ResourceAPI-Annotation)) accepts a generic `query` parameter for ad-hoc filtering, plus `orderBy`/`orderDirection`/`page`/`limit` for sorting and pagination. This page documents the `query` string format, the `QueryBuilder` helper used to build it, and `FindDTO`, the object that carries all of these together.
 
 ## The `query` parameter
 
@@ -45,7 +45,7 @@ Source: `io.github.nashcrash.autorest.common.util.QueryBuilder`. All `and*` meth
 | `andBetween` | `public <T> QueryBuilder andBetween(String field, T valueFrom, T valueTo)` | `qb.andBetween("amount", 10, 20)` → `amount: {$gte: 10, $lte: 20}` |
 | `andNotBetween` | `public <T> QueryBuilder andNotBetween(String field, T valueFrom, T valueTo)` | `qb.andNotBetween("amount", 10, 20)` → `amount: {$not: {$gte: 10, $lte: 20}}` |
 | `andAutoBetween` | `public <T> QueryBuilder andAutoBetween(String field, T valueFrom, T valueTo)` | Same as `andBetween` when both bounds are non-null. If only `valueFrom` is given, it degrades to `andGte` (`{$gte: valueFrom}`); if only `valueTo` is given, it degrades to `andLte` (`{$lte: valueTo}`). Convenient for optional "from/to" filter pairs coming from a search form where either bound may be absent. |
-| `andHistoricalReference` | `public <T> QueryBuilder andHistoricalReference(String startField, String endField, T referenceValue)` | Convenience for temporal-validity queries on [historical entities](Entities-and-DTOs.md): builds `startField <= referenceValue AND (endField > referenceValue OR endField IS NULL)` — i.e. "the record that was valid at this reference instant/date". Internally implemented as `andLte(startField, referenceValue).or(new QueryBuilder(type).andGt(endField, referenceValue), new QueryBuilder(type).andIsNull(endField))`. |
+| `andHistoricalReference` | `public <T> QueryBuilder andHistoricalReference(String startField, String endField, T referenceValue)` | Convenience for temporal-validity queries on [historical entities](Entities-and-DTOs): builds `startField <= referenceValue AND (endField > referenceValue OR endField IS NULL)` — i.e. "the record that was valid at this reference instant/date". Internally implemented as `andLte(startField, referenceValue).or(new QueryBuilder(type).andGt(endField, referenceValue), new QueryBuilder(type).andIsNull(endField))`. |
 | `or` | `public QueryBuilder or(QueryBuilder... queryBuilders)` | Combines the given sub-builders with a logical `OR`, wrapped as an `$or` array in Mongo or a parenthesized `( ... )` group in SQL. |
 | `addSegment` | `public QueryBuilder addSegment(String segment)` | Raw escape hatch: appends a literal string segment verbatim into the built query, for anything not covered by the other methods. |
 | `build` | `public String build()` | Renders all accumulated conditions. Mongo builder wraps the result in `{ ... }`; SQL builder returns the bare `WHERE`-clause fragment. |
@@ -71,7 +71,7 @@ Pass this string as the `query` parameter of a search/find endpoint, or as the `
 
 ## `FindDTO` reference
 
-Source: `io.github.nashcrash.autorest.common.entity.FindDTO`. It is the object form of a search request — used both as the set of query parameters on the `GET` search endpoint and as the JSON body on the `POST /find` / `POST /findAndCount` endpoints (see [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)).
+Source: `io.github.nashcrash.autorest.common.entity.FindDTO`. It is the object form of a search request — used both as the set of query parameters on the `GET` search endpoint and as the JSON body on the `POST /find` / `POST /findAndCount` endpoints (see [`@ResourceAPI` Annotation](ResourceAPI-Annotation)).
 
 ```java
 public class FindDTO {
@@ -103,10 +103,10 @@ public class FindDTO {
 
 - On the `GET` search endpoint, the fields are supplied as query parameters (`?query=...&orderBy=field1&orderBy=field2&orderDirection=ASC&orderDirection=DESC&page=0&limit=20`) and the resource method builds a `FindDTO` internally from them.
 - On the `POST /find` and `POST /findAndCount` endpoints, the same fields are supplied as a single JSON request body, which is more convenient for long `query` strings or programmatic clients.
-- `FindDTO` is also the input to aggregation endpoints — see [Aggregate Pipelines](Aggregate-Pipelines.md), which reuses the same `query`/`orderBy`/`orderDirection`/`page`/`limit` semantics for `$match`/`$sort`/`$skip`/`$limit` stages.
+- `FindDTO` is also the input to aggregation endpoints — see [Aggregate Pipelines](Aggregate-Pipelines), which reuses the same `query`/`orderBy`/`orderDirection`/`page`/`limit` semantics for `$match`/`$sort`/`$skip`/`$limit` stages.
 
 ## See also
 
-- [`@ResourceAPI` Annotation](ResourceAPI-Annotation.md)
-- [Aggregate Pipelines](Aggregate-Pipelines.md)
-- [Entities and DTOs](Entities-and-DTOs.md)
+- [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
+- [Aggregate Pipelines](Aggregate-Pipelines)
+- [Entities and DTOs](Entities-and-DTOs)
