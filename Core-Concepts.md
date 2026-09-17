@@ -11,7 +11,7 @@ You write two plain classes:
 
 You annotate the entity with:
 
-- `@ResourceAPI(basePath, dto, idFields = {...})` (required) — declares the REST base path and the DTO to map to/from. Full reference: [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
+- `@ResourceAPI(basePath, dto, idFields = {...}, generate = ...)` (required) — declares the REST base path and the DTO to map to/from, and optionally which of the five generated layers (Repository/Mapper/Service/Resource/Client) to skip via `generate()`. Full reference: [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
 - `@Reactive` (optional) — generates a reactive (Mutiny `Uni`-based) resource/service instead of a blocking one. See [Reactive APIs and REST Clients](Reactive-and-Client).
 - `@ResourceClient(configKey)` (optional) — additionally generates a REST client interface for calling this resource from another service. See [Reactive APIs and REST Clients](Reactive-and-Client).
 - `@Aggregate(...)` (optional, repeatable) — declares a MongoDB aggregation-pipeline endpoint. See [Aggregate Pipelines](Aggregate-Pipelines).
@@ -63,6 +63,20 @@ public class ProductService /* your own implementation */ {
 ```
 
 As long as this class is named `ProductService` and lives in the same package as `Product`, the processor will skip generating it, while still generating `ProductRepository`, `ProductMapper`, and `ProductResource` for you.
+
+### A second, independent gate: `generate()`
+
+`@ResourceAPI` also carries a `generate()` attribute (`ResourceAPI.ClassesToGenerate`, five booleans — one per layer, all defaulting to `true`; full reference in [`@ResourceAPI` Annotation](ResourceAPI-Annotation)). Each of the five generation steps checks its `generate()` flag and `checkExists(...)` together, ANDed:
+
+```java
+if (genericRestApiDTO.isRepository() && checkExists(genericRestApiDTO, "Repository")) { ... }
+if (genericRestApiDTO.isMapper() && checkExists(genericRestApiDTO, "Mapper")) { ... }
+if (genericRestApiDTO.isService() && checkExists(genericRestApiDTO, "Service")) { ... }
+if (genericRestApiDTO.isResourceClient() && checkExists(genericRestApiDTO, "Client")) { ... } // isResourceClient also requires @ResourceClient
+if (genericRestApiDTO.isResource() && checkExists(genericRestApiDTO, "Resource")) { ... }
+```
+
+The two mechanisms serve different intents: `generate` is a compile-time declaration — "never generate a Resource for this entity" — independent of whether a same-named class exists; `checkExists` is what makes hand-writing an override safe in the first place (without it, a hand-written class and the generated one would collide under the same name). Use `generate` when you know upfront you never want a layer generated; rely on `checkExists` (i.e. just write the class) when you want to override one layer's implementation while still letting the processor generate the rest.
 
 ## Generation flow
 

@@ -22,12 +22,14 @@ Add `autorest-quarkus-test` as a test-scope dependency. The module itself brings
 
 ## `AbstractTestEngine` reference
 
-Your test class extends `AbstractTestEngine` and calls `init(...)` with one or more `TestCasesProperties` instances (typically injected `@ConfigMapping` beans):
+Your test class extends `AbstractTestEngine`. In the current version you typically don't call `init(...)` at all — see [Auto-discovery of test-case properties](#auto-discovery-of-test-case-properties-testengineproperties) below — but the method still exists, in three overloads, for cases where you want to bypass auto-discovery:
 
 ```java
 public abstract class AbstractTestEngine {
     protected List<TestCasesProperties> testCasesProperties;
 
+    public void init();
+    public void init(List<TestCasesProperties> testCasesProperties);
     public void init(TestCasesProperties... testCasesProperties);
 
     @Test
@@ -44,8 +46,9 @@ public abstract class AbstractTestEngine {
 }
 ```
 
-- `init(TestCasesProperties...)` — stores the list of `TestCasesProperties` sources this engine instance will run. Call it once, typically from a `@BeforeEach` setup method.
-- `runConfiguredTests()` — the **single** `@Test` method inherited by every subclass. It loops over every `TestCasesProperties` passed to `init(...)`, and for each one, over every `TestCase` returned by `cases()`, calling `runTest(testCase)`. This is the only JUnit test method that ever runs — one method covers an arbitrary number of YAML-declared cases.
+- `init()` (no-arg) — the auto-discovering entry point (new). Runs `ClasspathTestPropertiesScanner.discover(...)`, fails with `IllegalStateException("No @TestEngineProperties mappings found on the classpath")` if nothing is found, otherwise resolves every discovered interface as a SmallRye `@ConfigMapping` and populates `testCasesProperties` from all of them. See below for the full mechanism.
+- `init(List<TestCasesProperties>)` / `init(TestCasesProperties...)` — the explicit overloads: store exactly the mappings you pass in, bypassing classpath scanning entirely. Useful if you want one test class to run only a hand-picked subset of suites.
+- `runConfiguredTests()` — the **single** `@Test` method inherited by every subclass. If `testCasesProperties` is still `null` — i.e. nothing called `init(...)` explicitly — it calls the no-arg `init()` itself first. It then loops over every `TestCasesProperties` in the (now populated) list, and for each one, over every `TestCase` returned by `cases()`, calling `runTest(testCase)`. This is the only JUnit test method that ever runs — one method covers an arbitrary number of YAML-declared cases, whether resolved automatically or supplied explicitly.
 - `singleTest(...)` / `propertiesTest(...)` — helper methods for running a single named case, or all cases of one `TestCasesProperties`, outside of `runConfiguredTests()` (e.g. from a custom test method). If overridden, they must stay `public` and parameterless per-call convention noted in the source comments (they are invoked directly by name, not through JUnit's test discovery).
 - `runTest(testCase)` — the fixed pipeline for one case: `prepareMocks(testCase)` → `beforeTest(testCase)` → `executeTest(testCase)` → `afterTest(testCase)`. All four are `protected` and meant to be overridden in your subclass when you need extra behavior beyond the defaults.
   - `prepareMocks(...)` — no-op by default; override to set up Mockito mocks (e.g. `@InjectMock` REST clients) per test case, typically inspecting `testCase.mocks()` (a list of `Mock { type(), name(), config() }` entries you interpret yourself).
@@ -75,6 +78,103 @@ public abstract class AbstractTestEngine {
 - **Scalars**: text compared as text, numbers compared with `asDouble()` equality, booleans compared as booleans; a `null` in expected must match a `null` in actual and vice versa; type mismatches (e.g. expected text vs. actual number) fail.
 
 This is why your fixtures don't need to spell out every server-generated field (like an id, `insertionDate`, or `lastModifiedDate`) unless you actually want to assert on it — you can omit a field entirely from the expected JSON and any actual value (including one that changes between test runs) is accepted. See below where `expected_create.json` deliberately includes `"insertionUser": null, ...` fields alongside real ones, and `expected_patch.json` asserts real values (`"TEST"`) for the same fields once they are populated.
+
+## Auto-discovery of test-case properties: `@TestEngineProperties`
+
+You no longer need to `@Inject` each `TestCasesProperties` mapping into your test class and call `init(...)` yourself. Annotate every `@ConfigMapping` interface that extends `TestCasesProperties` with the marker annotation `@TestEngineProperties`, and the engine finds it automatically at runtime.
+
+### `@TestEngineProperties`
+
+Source: `io.github.nashcrash.autorest.testengine.TestEngineProperties`.
+
+```java
+@Inherited
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.TYPE)
+public @interface TestEngineProperties {
+}
+```
+
+A bare marker annotation (no members), placed directly on the `@ConfigMapping` interface itself — not on the test class:
+
+```java
+@ConfigMapping(prefix = "entity-test")
+@TestEngineProperties
+public interface EntityTestProperties extends TestCasesProperties {
+}
+```
+
+### `ClasspathTestPropertiesScanner`
+
+Source: `io.github.nashcrash.autorest.testengine.ClasspathTestPropertiesScanner`. Its `discover(ClassLoader classLoader)` method finds every interface on the classpath that is (a) assignable to `TestCasesProperties` and (b) annotated `@TestEngineProperties`:
+
+- It builds the set of classpath roots by walking the `URLClassLoader` parent chain (reading each level's `getURLs()`) **and** by splitting the `java.class.path` system property — so it covers both `target/test-classes`-style directories and jar files.
+- For every `.class` file found under those roots (`scanDirectory` for directories, `scanJar` for jars), it first does a **raw byte-array search** for the JVM annotation descriptor `Lio/github/nashcrash/autorest/testengine/TestEngineProperties;` inside the unparsed `.class` bytes. A class is only actually loaded (`Class.forName(...)`) and reflectively inspected if that descriptor is present in its bytes — this keeps a large classpath scan fast, since most classes are rejected without ever being loaded by the classloader.
+- A class only ends up in the discovered set once loaded if `clazz.isInterface()`, `TestCasesProperties.class.isAssignableFrom(clazz)`, and `clazz.isAnnotationPresent(TestEngineProperties.class)` are all true. Results are deduplicated and returned sorted by class name, for deterministic ordering.
+
+### Narrowing the scan: `autorest.testengine.scan-package`
+
+This is a plain **JVM system property**, not a Quarkus/MicroProfile Config property — the scanner reads it with `System.getProperty("autorest.testengine.scan-package", "")`, so setting it in `application.properties`/`application.yaml` has **no effect**.
+
+Maven Surefire (and Failsafe) run tests in a **forked JVM** by default, and that forked JVM does not automatically inherit either the Maven build's own `-D` flags or `<properties>` values — a system property only reaches the test JVM if it's explicitly declared under `<systemPropertyVariables>` in the plugin's `<configuration>`. The recommended way to wire this up is a Maven property with a default, referenced from `systemPropertyVariables` via `${...}`, so it can still be overridden per-invocation from the command line:
+
+```xml
+<project>
+    <properties>
+        <!-- ... -->
+        <autorest.testengine.scan-package>com.example.catalog</autorest.testengine.scan-package>
+    </properties>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <!-- ... any other system properties you already set ... -->
+                        <autorest.testengine.scan-package>${autorest.testengine.scan-package}</autorest.testengine.scan-package>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+            <!-- If you also run *IT integration tests via Failsafe, it forks its own JVM too,
+                 so the same block must be repeated in its configuration: -->
+            <plugin>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <autorest.testengine.scan-package>${autorest.testengine.scan-package}</autorest.testengine.scan-package>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+```
+
+With this in place:
+
+- `mvn test` (no flags) uses the default declared in `<properties>` (`com.example.catalog` above).
+- `mvn test -Dautorest.testengine.scan-package=com.other.package` overrides the Maven property, which then flows through `${autorest.testengine.scan-package}` into the forked test JVM's system properties — no need to touch `systemPropertyVariables` itself to override it per-run.
+
+(Writing a literal value directly inside `systemPropertyVariables` instead of `${...}` also works, but loses the ability to override it from the command line without editing the pom.)
+
+The value is used as a **single string prefix**, matched against each candidate's fully-qualified class name (`className.startsWith(basePackage)`) — it is not a comma-separated list of multiple packages, just one prefix. Left unset or empty, every `@TestEngineProperties`-annotated interface on the whole classpath is considered. Narrowing it speeds up the scan on large classpaths/multi-module builds, since directories and jars that can't possibly contain a match are skipped faster.
+
+### What this replaces
+
+With auto-discovery, the test class itself needs no wiring at all:
+
+```java
+@QuarkusTest
+@TestProfile(TestEngineProfile.class)
+@QuarkusTestResource(EmbeddedMongoReplicaSetTestResource.class)
+public class EngineTest extends AbstractTestEngine {
+}
+```
+
+No `@Inject`, no `@BeforeEach`, no explicit `init(...)` call. `runConfiguredTests()` calls the no-arg `init()` automatically the first time it runs (since `testCasesProperties` starts out `null`), which in turn calls `ClasspathTestPropertiesScanner.discover(...)`, registers every discovered interface as a SmallRye `@ConfigMapping`, and resolves+populates `testCasesProperties` from all of them.
+
+If you'd rather not rely on classpath scanning — for example, to run only a specific subset of suites from a given test class — the explicit `init(TestCasesProperties...)` / `init(List<TestCasesProperties>)` overloads described above remain available as an opt-out.
 
 ## `TestCasesProperties` / `TestCase` YAML schema
 
@@ -145,18 +245,20 @@ Field reference (YAML keys use kebab-case, e.g. `expected-status` for `expectedS
 | `expected-messages` | `expectedMessages()` | List of `{ channel, data, fileData, clazz }` messages expected to be received (Kafka branch). |
 | `max-waiting-millisecond-for-messages` | `maxWaitingMillisecondForMessages()` | Poll timeout waiting for expected Kafka messages — default `5000` (ms). |
 
-## `EngineTestProfile`: auto-discovery of YAML fragments
+## `TestEngineProfile`: auto-discovery of YAML fragments
 
 ```java
-public class EngineTestProfile implements QuarkusTestProfile {
+public class TestEngineProfile implements QuarkusTestProfile {
     public String getConfigProfile();          // returns "engine-test"
     public Map<String, String> getConfigOverrides();
 }
 ```
 
-`EngineTestProfile` activates the `engine-test` Quarkus config profile and scans the test classpath for **every** file matching `application-engine-test*.yaml`. It sorts them so the base `application-engine-test.yaml` comes first, then sets `quarkus.config.locations` to the comma-joined list of discovered files (throwing `IllegalStateException` if none are found).
+(This class was named `EngineTestProfile` in earlier versions of the library; it was renamed to `TestEngineProfile` with no behavior change.)
 
-The practical consequence: adding a new entity's test suite is just **"drop a new `application-engine-test-<name>.yaml` file on the test classpath"** — no code change to `EngineTestProfile` or to the `@TestProfile` annotation is needed; the file is picked up automatically the next time tests run.
+`TestEngineProfile` activates the `engine-test` Quarkus config profile and scans the test classpath for **every** file matching `application-engine-test*.yaml`. It sorts them so the base `application-engine-test.yaml` comes first, then sets `quarkus.config.locations` to the comma-joined list of discovered files (throwing `IllegalStateException` if none are found).
+
+The practical consequence: adding a new entity's test suite is just **"drop a new `application-engine-test-<name>.yaml` file on the test classpath"** — no code change to `TestEngineProfile` or to the `@TestProfile` annotation is needed; the file is picked up automatically the next time tests run.
 
 ## Mongo data preload
 
@@ -194,10 +296,11 @@ INSERT INTO product (id, code, name, price) VALUES (2, 'SKU456', 'Gadget', 19.99
 
 This mirrors the actual example under `autorest-quarkus-test/src/test`, built around the `Entity` class ([`@ResourceAPI(basePath = "/entity", dto = EntityDTO.class, idFields = {"eventCode"})`](ResourceAPI-Annotation), a Mongo entity with `eventCode`, `transactionType`, `value`, and a `List<SubEntity> movements`).
 
-**1. Declare a `@ConfigMapping` extension of `TestCasesProperties` per entity:**
+**1. Declare a `@ConfigMapping` extension of `TestCasesProperties` per entity, marked `@TestEngineProperties` so it's picked up by auto-discovery:**
 
 ```java
 @ConfigMapping(prefix = "entity-test")
+@TestEngineProperties
 public interface EntityTestProperties extends TestCasesProperties {
 }
 ```
@@ -246,24 +349,17 @@ entity-test:
 
 **3. Provide JSON fixtures** under `testdata/entity/` — e.g. `expected_get.json` (full document as returned by `GET /entity/{id}`), `new.json` (the POST body), `expected_create.json` (expected response to the create), `expected_patch.json` (expected response after the PATCH).
 
-**4. Preload Mongo data** in `import-mongo.yaml`, and write the test class:
+**4. Preload Mongo data** in `import-mongo.yaml`, and write the test class — with `@TestEngineProperties` auto-discovery, no injection or setup method is needed:
 
 ```java
 @QuarkusTest
-@TestProfile(EngineTestProfile.class)
+@TestProfile(TestEngineProfile.class)
 @QuarkusTestResource(EmbeddedMongoReplicaSetTestResource.class)
 public class EngineTest extends AbstractTestEngine {
-    @Inject
-    EntityTestProperties entityTestProperties;
-
-    @BeforeEach
-    void setup() {
-        init(entityTestProperties);
-    }
 }
 ```
 
-(The real example also injects a second `SubEntityTestProperties` and passes both to `init(...)` — `init` accepts a varargs list, so one test class can run cases from multiple entities' YAML fragments in a single `runConfiguredTests()` run.)
+(The real example also declares a second and third suite, `SubEntityTestProperties` and `InternalEntityTestProperties`, each with its own `@ConfigMapping` prefix and `@TestEngineProperties` marker. `runConfiguredTests()` picks up all three automatically in a single run — adding a new suite to this test class means writing its `@ConfigMapping` interface and YAML fragment, nothing else.)
 
 ### How `x-custom-username` flows into the response
 

@@ -13,6 +13,21 @@ public @interface ResourceAPI {
     Class<? extends AbstractDTO> dto();
 
     String[] idFields() default {};
+
+    ClassesToGenerate generate() default @ClassesToGenerate(
+            resource = true, service = true, mapper = true, repository = true, client = true
+    );
+
+    /**
+     * Configure classes to generate
+     */
+    @interface ClassesToGenerate {
+        boolean resource() default true;
+        boolean service() default true;
+        boolean mapper() default true;
+        boolean repository() default true;
+        boolean client() default true;
+    }
 }
 ```
 
@@ -25,6 +40,7 @@ The annotation has `RetentionPolicy.SOURCE`: it only exists for the annotation p
 | `basePath()` | `String` | yes | — | The JAX-RS base path for the generated resource, e.g. `"/orders"`. Used as the `@Path` value on the generated `*Resource` class; every generated endpoint is rooted under this path. |
 | `dto()` | `Class<? extends AbstractDTO>` | yes | — | The Data Transfer Object used as the request/response body for every generated endpoint. See [Entities and DTOs](Entities-and-DTOs) for the `AbstractDTO` contract and how entity/DTO mapping works. |
 | `idFields()` | `String[]` | no | `{}` (empty array) | Only meaningful for MongoDB entities. When set, the generated Mapper computes a deterministic hash id from the named entity fields instead of relying on a random ULID. See [Identifiers](Identifiers) for the full mechanism, encoding, and a worked example. |
+| `generate()` | `ResourceAPI.ClassesToGenerate` | no | all flags `true` | Selectively disables generation of one or more layers (`resource`, `service`, `mapper`, `repository`, `client`). See [Controlling which classes get generated](#controlling-which-classes-get-generated) below. |
 
 ## Minimal usage example
 
@@ -38,6 +54,42 @@ public class Order extends AbstractEntityMongo {
 ```
 
 This single annotation causes the processor to generate (in the same package, unless configured otherwise) an `OrderRepository`, `OrderMapper`, `OrderService` and `OrderResource`, wiring them together and exposing `/orders/**` as a REST API that reads/writes `OrderDTO` payloads.
+
+## Controlling which classes get generated
+
+By default, `@ResourceAPI` generates all five layers: Repository, Mapper, Service, Resource, and — only if `@ResourceClient` is also present — Client. The `generate()` attribute lets you turn off any subset of these, independently of each other, via the nested `ResourceAPI.ClassesToGenerate` annotation shown in the source block above.
+
+Example — generate everything except the Resource (JAX-RS controller), because you want to hand-write a custom controller with extra endpoints on top of the generated Service:
+
+```java
+@ResourceAPI(
+        basePath = "/orders",
+        dto = OrderDTO.class,
+        generate = @ResourceAPI.ClassesToGenerate(resource = false)
+)
+public class Order extends AbstractEntityMongo {
+    // ...
+}
+```
+
+The other four flags keep their default (`true`), so `OrderRepository`, `OrderMapper` and `OrderService` are still generated as usual; only `OrderResource` is skipped, leaving you free to hand-write your own `OrderResource` (or any class/shape you like) wired to the generated `OrderService`.
+
+### How `generate` interacts with the "already exists" skip mechanism
+
+`generate` and the "skip if a class with that name already exists" mechanism (see [Core Concepts](Core-Concepts)) are two **independent** gates. Each of the five generation steps in `AutoRestProcessor.processElement` checks both, ANDed together, e.g.:
+
+```java
+if (genericRestApiDTO.isResource() && checkExists(genericRestApiDTO, "Resource")) {
+    // generate <Entity>Resource
+}
+```
+
+So there are two different ways to end up without a generated class for a given layer:
+
+- **Set `generate`'s flag to `false`** — the processor never even attempts generation for that layer, regardless of whether a same-named class exists.
+- **Leave the `generate` flag at its default `true`, but hand-write a class with the expected generated name** (e.g. `OrderResource`) in the same package — the processor detects it via the existing `checkExists(...)` check and logs `SKIPPED : Class ... already present` instead of overwriting it.
+
+In practice, `generate` is the explicit, declarative way to say "I will never want a generated X for this entity" (for example, disabling `client` when there's no `@ResourceClient` on the entity is a no-op, since `client` generation already requires `@ResourceClient` to be present — see [Reactive APIs and REST Clients](Reactive-and-Client)); the "already exists" mechanism remains the way to override one layer's *implementation* while still letting the processor generate the rest.
 
 ## Generated CRUD endpoints
 
@@ -133,7 +185,7 @@ paths:
 
 ## Skipping generation when a class already exists
 
-If a class with the same fully-qualified name as one of the generated artifacts (Repository, Mapper, Service, Resource) already exists in the project, the processor skips generating it and logs `SKIPPED : Class <fullClassName> already present` instead of failing the build. This lets you hand-write and customize any part of the generated stack. See [Core Concepts](Core-Concepts) for the full generation pipeline and override mechanism.
+If a class with the same fully-qualified name as one of the generated artifacts (Repository, Mapper, Service, Resource) already exists in the project, the processor skips generating it and logs `SKIPPED : Class <fullClassName> already present` instead of failing the build. This lets you hand-write and customize any part of the generated stack. See [Core Concepts](Core-Concepts) for the full generation pipeline and override mechanism, and [Controlling which classes get generated](#controlling-which-classes-get-generated) above for the complementary `generate()` attribute.
 
 ## See also
 
