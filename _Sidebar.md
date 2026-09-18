@@ -19,3 +19,7 @@
 
 **Testing**
 - [Testing](Testing)
+
+**AI-assisted development**
+- [AI Agent Guide](AI-Agent-Guide)
+- [`AGENTS.md` file](autorest-quarkus-AGENTS)

@@ -29,3 +29,7 @@ This wiki is the detailed technical reference for the library. For a quick insta
 ## Testing
 
 - [Testing](Testing) — writing YAML-driven tests with `AbstractTestEngine` and `TestCasesProperties`.
+
+## AI-assisted development
+
+- [Using Autorest Quarkus with an AI coding agent](AI-Agent-Guide) — a downloadable instruction file (`CLAUDE.md` / `AGENTS.md`) that makes an AI assistant use the library correctly instead of hand-writing the CRUD stack.
