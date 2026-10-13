@@ -9,12 +9,13 @@ Autorest Quarkus is split into two artifacts:
 - `autorest-quarkus-api` — the runtime library: base entity/DTO classes, the `@ResourceAPI` annotation and friends, `ContextBean`, `IdUtils`, exception handling, etc. Your code compiles against this as a normal dependency.
 - `autorest-quarkus-processor` — the annotation processor that reads `@ResourceAPI` at compile time and generates the Repository/Mapper/Service/Resource classes. It is **not** a runtime dependency; it must be registered as an `annotationProcessorPath` on `maven-compiler-plugin`, alongside Lombok's and MapStruct's processors.
 
-The reference test module, `autorest-quarkus-test`, shows the exact wiring (`C:\prj\lutech\autorest\autorest-quarkus-test\pom.xml`):
+The wiring below is based on the reference test module, `autorest-quarkus-test`, plus `lombok-mapstruct-binding` on the processor path (`C:\prj\lutech\autorest\autorest-quarkus-test\pom.xml`):
 
 ```xml
 <properties>
     <mapstruct.version>1.5.5.Final</mapstruct.version>
     <lombok.version>1.18.38</lombok.version>
+    <lombok-mapstruct.version>0.2.0</lombok-mapstruct.version>
     <projectlombok.version>1.18.38</projectlombok.version>
     <autorest-quarkus-api.version>(last autorest-quarkus version)</autorest-quarkus-api.version>
 </properties>
@@ -58,6 +59,11 @@ The reference test module, `autorest-quarkus-test`, shows the exact wiring (`C:\
                         <version>${lombok.version}</version>
                     </path>
                     <path>
+                        <groupId>org.projectlombok</groupId>
+                        <artifactId>lombok-mapstruct-binding</artifactId>
+                        <version>${lombok-mapstruct.version}</version>
+                    </path>
+                    <path>
                         <groupId>io.github.nashcrash.autorest</groupId>
                         <artifactId>autorest-quarkus-processor</artifactId>
                         <version>${autorest-quarkus-api.version}</version>
@@ -74,7 +80,17 @@ The reference test module, `autorest-quarkus-test`, shows the exact wiring (`C:\
 </build>
 ```
 
-The order of annotation processors matters: Lombok must run before the Autorest processor (so `@SuperBuilder`-generated code and getters/setters already exist), and MapStruct's processor must run so the generated abstract `Mapper` classes get their `Impl` bodies. The order shown above (Lombok, autorest-quarkus-processor, mapstruct-processor) is the one used by the test module.
+The order of annotation processors matters: Lombok must run before the Autorest processor (so `@SuperBuilder`-generated code and getters/setters already exist), `lombok-mapstruct-binding` makes MapStruct wait for Lombok's generated accessors and builders (recommended by MapStruct with Lombok 1.18.16 and later), and MapStruct's processor must run so the generated abstract `Mapper` classes get their `Impl` bodies. The order shown above is Lombok, lombok-mapstruct-binding, autorest-quarkus-processor, mapstruct-processor.
+
+**Note — MongoDB-only projects on 1.5.14–1.5.16.** Since 1.5.14 the shared root class `AbstractEntity` is annotated `@jakarta.persistence.MappedSuperclass`, but those versions get `jakarta.persistence-api` only through the Hibernate dependencies, which `autorest-quarkus-api` declares as `provided` and therefore does not pass on, so a project without Hibernate ORM/Reactive fails in `javac` with `cannot access jakarta.persistence.MappedSuperclass`. From 1.5.17 `autorest-quarkus-api` brings `jakarta.persistence-api` itself, so nothing needs to be added. On 1.5.14–1.5.16, add it as a workaround (the version is managed by the Quarkus BOM):
+
+```xml
+<dependency>
+    <groupId>jakarta.persistence</groupId>
+    <artifactId>jakarta.persistence-api</artifactId>
+    <scope>provided</scope>
+</dependency>
+```
 
 ## Prerequisite: `@SuperBuilder`, not `@Builder`
 
@@ -154,7 +170,7 @@ public class ProductDTO extends AbstractDTO {
 }
 ```
 
-`@ResourceAPI(basePath, dto)` (`io.github.nashcrash.autorest.api.ResourceAPI`) is the only annotation that triggers code generation. `basePath()` is the JAX-RS base path for the generated REST controller; `dto()` points to the DTO class used for request/response bodies. See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the full annotation reference, including the optional `idFields()` attribute.
+`@ResourceAPI(basePath, dto)` (`io.github.nashcrash.autorest.api.ResourceAPI`) is the only annotation that triggers code generation. `basePath()` is the JAX-RS base path for the generated REST controller; `dto()` points to the DTO class used for request/response bodies. See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the full annotation reference, including the optional `businessKeyFields()` attribute, which declares the business fields the entity's stable `businessKey` is derived from (see [Identifiers](Identifiers)). When it is left out — as in the example above — the business key is still assigned, once, at creation, as a random ULID.
 
 ## What gets generated
 
@@ -175,13 +191,36 @@ With Quarkus dev mode:
 mvn quarkus:dev
 ```
 
-Once the application starts, `ProductResource` is live under the `basePath` you declared (`/products` in this example), exposing the standard CRUD endpoints (create, get by id, list/query, update, delete). See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the exact endpoint list and request/response shapes, and [Querying and Filtering](Querying-and-Filtering) for the list/search endpoint's query parameters.
+Once the application starts, `ProductResource` is live under the `basePath` you declared (`/products` in this example), exposing the standard CRUD endpoints: create (`POST /products`), get one version by technical id (`GET /products/{id}`), get the current version by business key (`GET /products/businessKey/{businessKey}`), list/query (`GET /products`, `POST /products/find`, `POST /products/findAndCount`), upsert (`PUT /products`), partial update (`PATCH /products`) and delete by business key (`DELETE /products/businessKey/{businessKey}`).
+
+Two things changed in 2.0.0 and are worth knowing before you call the API: there is **no `DELETE /products/{id}`** any more — deletion goes through the business key, so that a historical entity is logically closed instead of being destroyed (`deleteById` is still available on the generated service if you need to expose it from your own controller) — and `PUT` resolves the record to update by `businessKey`, not by `id`.
+
+See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the exact endpoint list and request/response shapes, [Identifiers](Identifiers) for the `id` vs `businessKey` distinction, and [Querying and Filtering](Querying-and-Filtering) for the list/search endpoint's query parameters.
+
+### MongoDB: run it as a replica set
+
+Since 1.5.14 the generated blocking Mongo service performs its writes (`create`, `upsert`, `patch`, `deleteById`, `deleteByBusinessKey`) inside a transaction (`@Transactional`) — and the reactive one wraps `create`, `upsert`, `patch` and `deleteByBusinessKey` in `Panache.withTransaction` — while MongoDB supports transactions only on a replica set. This applies to dev and production, not only to tests: against a standalone `mongod` every write fails, and the driver reports a misleading error (`This MongoDB deployment does not support retryable writes. Please add retryWrites=false to your connection string.`) — adding `retryWrites=false` does not fix it; `PATCH` reports `Transaction numbers are only allowed on a replica set member or mongos` instead. A single-node replica set is enough:
+
+```bash
+mongod --replSet rs0 --dbpath <data-dir>
+mongosh --eval "rs.initiate()"
+```
+
+```properties
+quarkus.mongodb.database=<db-name>
+quarkus.mongodb.connection-string=mongodb://localhost:27017/?replicaSet=rs0
+# alternatively: mongodb://localhost:27017/?directConnection=true
+```
+
+`directConnection=true` talks to that single node without replica-set member discovery, which helps when the host name recorded by `rs.initiate()` is not resolvable from the application (e.g. `mongod` running in a container). `quarkus.mongodb.database` is required: Panache ignores the database segment of the connection string. Quarkus Dev Services for MongoDB (Docker, no connection string configured) also start a single-node replica set. In tests, `EmbeddedMongoReplicaSetTestResource` already starts a single-node replica set (see [Testing](Testing#mongo-data-preload)).
+
+Mongo-backed applications should also set `quarkus.mongodb.enabled=true`, otherwise the built-in duplicate-key → `409 Conflict` mapping is not active — see [Exception Handling and Strategy](Exception-Handling-and-Strategy#enabling-mongowriteexceptionstrategy).
 
 ## The generated OpenAPI document
 
 Quarkus automatically exposes the OpenAPI document for every JAX-RS resource — generated or hand-written — at `/q/openapi`, with an interactive Swagger UI at `/q/swagger-ui`. No OpenAPI annotation is written anywhere in `Product.java` or `ProductDTO.java`; everything below comes from the generated `ProductResource`.
 
-The document below was exported from this exact example and is checked into this wiki as [`products.swagger.yaml`](products.swagger.yaml):
+The document below was exported from this exact example and is checked into this wiki as [`products.swagger.yaml`](products.swagger.yaml). It is a **generated artifact**, not a specification: treat it as a snapshot and regenerate it from a running application (`curl http://localhost:8080/q/openapi -o products.swagger.yaml`) whenever the entity, the DTO or the library version changes — the authoritative endpoint list is always the one in [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
 
 <details>
 <summary><code>products.swagger.yaml</code> (click to expand)</summary>
@@ -218,6 +257,8 @@ components:
       type: object
       properties:
         id:
+          type: string
+        businessKey:
           type: string
         insertionUser:
           type: string
@@ -337,6 +378,33 @@ paths:
         "201":
           description: Resource created successfully
       summary: Create a new resource
+  /products/businessKey/{businessKey}:
+    get:
+      parameters:
+      - name: businessKey
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductDTO"
+      summary: "Get a resource by business key: the current version of a historical entity"
+    delete:
+      parameters:
+      - name: businessKey
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+      summary: "Delete a resource by business key: a historical entity is closed, not removed"
   /products/find:
     post:
       requestBody:
@@ -387,17 +455,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProductDTO"
       summary: Get a resource by ID
-    delete:
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "204":
-          description: No Content
-      summary: Delete a resource by ID
 info:
   title: autorest-sample API
   version: 1.0.0-SNAPSHOT
@@ -407,8 +464,8 @@ info:
 
 Two things worth noticing when comparing this to the Java source above:
 
-- `ProductDTO`'s schema lists the four audit fields inherited from `AbstractDTO` (`id`, `insertionUser`, `lastModifiedUser`, `insertionDate`, `lastModifiedDate`) alongside the three fields actually declared on `ProductDTO` (`sku`, `name`, `price`) — the base fields appear automatically, with nothing extra written in `ProductDTO.java`. See [Entities and DTOs](Entities-and-DTOs).
-- The eight paths/operations match exactly the endpoint table in [`@ResourceAPI` Annotation](ResourceAPI-Annotation), and the `FindDTO`/`ResultDTOProductDTO` schemas match the objects documented in [Querying and Filtering](Querying-and-Filtering).
+- `ProductDTO`'s schema lists the six fields inherited from `AbstractDTO` (`id`, `businessKey`, `insertionUser`, `lastModifiedUser`, `insertionDate`, `lastModifiedDate`) alongside the three fields actually declared on `ProductDTO` (`sku`, `name`, `price`) — the base fields appear automatically, with nothing extra written in `ProductDTO.java`. `businessKey` is there even though `Product` declares no `businessKeyFields`. See [Entities and DTOs](Entities-and-DTOs).
+- The nine operations over five paths match exactly the endpoint table in [`@ResourceAPI` Annotation](ResourceAPI-Annotation), and the `FindDTO`/`ResultDTOProductDTO` schemas match the objects documented in [Querying and Filtering](Querying-and-Filtering). Note what is **not** there: `/products/{id}` only has a `get`, because 2.0.0 removed delete-by-id in favour of `DELETE /products/businessKey/{businessKey}`.
 
 ## See also
 

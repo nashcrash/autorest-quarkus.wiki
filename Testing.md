@@ -8,17 +8,19 @@ For a typical CRUD resource generated via [`@ResourceAPI`](ResourceAPI-Annotatio
 
 ## Setup: adding the dependency
 
-Add `autorest-quarkus-test` as a test-scope dependency. The module itself brings in (mirrored from its `pom.xml`):
+Add `autorest-quarkus-test` as a test-scope dependency. The module itself brings in (mirrored from its `pom.xml`; entries marked `provided` do **not** reach your project, add them yourself with test scope):
 
 - `io.quarkus:quarkus-junit5` — `@QuarkusTest` support
 - `io.rest-assured:rest-assured` — the HTTP client used to fire requests
 - `io.quarkus:quarkus-config-yaml` — lets Quarkus/SmallRye Config read `.yaml` config files (the test-case YAML fragments)
-- `io.quarkus:quarkus-jdbc-h2` — in-memory H2 database for SQL-backed entities
+- `io.quarkus:quarkus-jdbc-h2` (`provided` scope) — in-memory H2 database for SQL-backed entities
 - `io.quarkus:quarkus-mongodb-client` / `quarkus-mongodb-panache` — Mongo client/Panache support
-- `io.smallrye.reactive:smallrye-reactive-messaging-in-memory` — in-memory channels for the Kafka-style test branch
+- `io.smallrye.reactive:smallrye-reactive-messaging-in-memory` (`provided` scope) — in-memory channels; **always required**, even without messaging, because `AbstractTestEngine` always injects the `InMemoryConnector`
 - `de.flapdoodle.embed:de.flapdoodle.embed.mongo` (`provided` scope) — embedded MongoDB used by `EmbeddedMongoReplicaSetTestResource`
 - `com.fasterxml.jackson.dataformat:jackson-dataformat-yaml` — used internally to parse `import-mongo.yaml`
-- also: `quarkus-hibernate-orm-panache`, `jackson-datatype-jsr310`, `org.mockito:mockito-core`, `microprofile-metrics-api`
+- also: `jackson-datatype-jsr310`, `org.mockito:mockito-core`, `microprofile-metrics-api`
+
+Since 1.5.17 the test module no longer brings Hibernate ORM: SQL projects declare `quarkus-hibernate-orm-panache` (or the reactive variant) themselves, as they already need it for their entities.
 
 ## `AbstractTestEngine` reference
 
@@ -77,7 +79,19 @@ public abstract class AbstractTestEngine {
 - **Arrays**: compared element by element, in order, **up to the number of elements in the expected array** — if the expected array has fewer elements than the actual one, only that prefix is checked; if the actual array has fewer elements, the match fails.
 - **Scalars**: text compared as text, numbers compared with `asDouble()` equality, booleans compared as booleans; a `null` in expected must match a `null` in actual and vice versa; type mismatches (e.g. expected text vs. actual number) fail.
 
-This is why your fixtures don't need to spell out every server-generated field (like an id, `insertionDate`, or `lastModifiedDate`) unless you actually want to assert on it — you can omit a field entirely from the expected JSON and any actual value (including one that changes between test runs) is accepted. See below where `expected_create.json` deliberately includes `"insertionUser": null, ...` fields alongside real ones, and `expected_patch.json` asserts real values (`"TEST"`) for the same fields once they are populated.
+This is why your fixtures don't need to spell out every server-generated field (like an id, `businessKey`, `insertionDate`, or `lastModifiedDate`) unless you actually want to assert on it — you can omit a field entirely from the expected JSON and any actual value (including one that changes between test runs) is accepted. See below where `expected_create.json` deliberately **omits** `id`, `businessKey` and the audit fields, while `expected_patch.json` asserts real values (`"MTAwMDU1"`, `"TEST"`) for the fields that are known up front.
+
+### No response capture, no chaining between cases
+
+A `TestCase` is a pure request/assert declaration: look at `TestCasesProperties.TestCase` (`name`, `type`, `url`, `query`, `body`/`fileBody`, `headers`, `contentType`, the `expected*` keys, and the Kafka-only keys) and you'll find **no key that stores part of a response**. `executeTest(...)` matches that: it builds the REST-assured request, fires it, runs the declared assertions on the `ValidatableResponse`, and drops it. Nothing is extracted, saved, or substituted into a later case's `url` or `body`.
+
+The practical consequence for 2.0.0: **a test cannot reuse a server-generated identifier.** A `POST` returns a document whose `id` is a fresh random ULID and — unless the key is derived — whose `businessKey` is a fresh random ULID too, and no later case can reference either. Three ways to work with that:
+
+1. **Declare `businessKeyFields`** on the test entity, as the reference `Entity` does. The business key then becomes a pure function of the request body (`Base64("100055")` → `MTAwMDU1`), so you can write it as a constant in the YAML and immediately exercise `GET`/`DELETE {base}/businessKey/{...}` on a record you just created.
+2. **Work against preloaded fixtures**, whose `_id`/`businessKey` you chose yourself in `import-mongo.yaml` — this is what the `get`, `patch`, `update` and `delete` cases do.
+3. **Assert only on fields you control** (the lenient `jsonMatcher` lets you omit `id`/`businessKey` entirely) and keep the created record out of later cases.
+
+If you genuinely need chaining — create, read the generated id back, then use it — write an ordinary JUnit test method, or override `beforeTest(...)`/`afterTest(...)` in your subclass, where you have the full REST-assured and repository API available.
 
 ## Auto-discovery of test-case properties: `@TestEngineProperties`
 
@@ -262,11 +276,11 @@ The practical consequence: adding a new entity's test suite is just **"drop a ne
 
 ## Mongo data preload
 
-For Mongo-backed entities, `@QuarkusTestResource(EmbeddedMongoReplicaSetTestResource.class)` boots an embedded, single-node **replica-set** MongoDB (a real replica set is required because the generated reactive/transactional code paths rely on replica-set-only features) using `de.flapdoodle.embed.mongo`, waits for the node to become PRIMARY, and then loads fixture data via `MongoImportLoader.load(client, "import-mongo.yaml")`.
+For Mongo-backed entities, `@QuarkusTestResource(EmbeddedMongoReplicaSetTestResource.class)` boots an embedded, single-node **replica-set** MongoDB (a real replica set is required because the generated reactive/transactional code paths rely on replica-set-only features) using `de.flapdoodle.embed.mongo`, waits for the node to become PRIMARY, and then loads fixture data via `MongoImportLoader.load(client, "import-mongo.yaml")`. The same requirement applies outside tests: the MongoDB used in dev and production must also be a replica set — see [Getting Started](Getting-Started#mongodb-run-it-as-a-replica-set).
 
 `MongoImportLoader` reads the YAML file with a Jackson `ObjectMapper(new YAMLFactory())`, maps it to a `record ImportSpec(String database, Map<String, List<Map<String, Object>>> collections)`, and inserts each collection's documents with `MongoCollection.insertMany(...)`.
 
-YAML shape:
+YAML shape (mirroring the reference `src/test/resources/import-mongo.yaml`):
 
 ```yaml
 database: test
@@ -274,6 +288,9 @@ database: test
 collections:
   entity:
     - _id: "MTAwMDU1"
+      businessKey: "MTAwMDU1"
+      insertionUser: "TEST"
+      lastModifiedUser: "TEST"
       eventCode: "100055"
       transactionType: "BT"
       value: 12.35
@@ -281,6 +298,10 @@ collections:
         - code: "321"
           description: "Label 321"
 ```
+
+Since 2.0.0 a fixture document must carry **both** identifiers: `_id` (the technical id of that one version) and `businessKey` (the stable identifier the `/businessKey/{businessKey}` endpoints resolve). The reference fixtures happen to use the same value for both, because `Entity` declares `businessKeyFields = {"eventCode"}` and `MTAwMDU1` is `Base64("100055")` — but that is a convenience for readable test data, not a rule: in real data `_id` is a random ULID and only `businessKey` is derived. A document without `businessKey` is loaded fine, but every business-key endpoint and every uniqueness check will behave as if the entity did not exist.
+
+> **Historical fixtures need explicit validity dates.** `MongoImportLoader` does a plain `insertMany(...)` of exactly what the YAML says — the mapper's `@AfterMapping` hook (which normally stamps `startValidityDate`) is never involved on import. So for a historical entity you must write `startValidityDate` (and `endValidityDate`, `null` for the open version) yourself in the fixture; otherwise all versions look open and `findCurrentByBusinessKey` returns whichever one Mongo yields first. Remember the half-open `[startValidityDate, endValidityDate)` convention: a closed version's `endValidityDate` is the next version's `startValidityDate`.
 
 ## SQL data preload
 
@@ -294,7 +315,7 @@ INSERT INTO product (id, code, name, price) VALUES (2, 'SKU456', 'Gadget', 19.99
 
 ## Full worked recipe
 
-This mirrors the actual example under `autorest-quarkus-test/src/test`, built around the `Entity` class ([`@ResourceAPI(basePath = "/entity", dto = EntityDTO.class, idFields = {"eventCode"})`](ResourceAPI-Annotation), a Mongo entity with `eventCode`, `transactionType`, `value`, and a `List<SubEntity> movements`).
+This mirrors the actual example under `autorest-quarkus-test/src/test`, built around the `Entity` class ([`@ResourceAPI(basePath = "/entity", dto = EntityDTO.class, businessKeyFields = {"eventCode"})`](ResourceAPI-Annotation), a Mongo entity — also `@Reactive` and `@ResourceClient(configKey = "microservice")` — with `eventCode`, `transactionType`, `value`, `dataIn`/`dataOut` and a `List<SubEntity> movements`).
 
 **1. Declare a `@ConfigMapping` extension of `TestCasesProperties` per entity, marked `@TestEngineProperties` so it's picked up by auto-discovery:**
 
@@ -314,6 +335,7 @@ constant:
     entity-base-path: /entity
     test-data:
       id: MTAwMDU1
+      business-key: MTAwMDU1
       expected-get: "testdata/entity/expected_get.json"
       expected-find: "testdata/entity/expected_find.json"
       expected-create: "testdata/entity/expected_create.json"
@@ -343,9 +365,30 @@ entity-test:
       body: '{"id":"MTAwMDU1","eventCode":"100055","value":12.36}'
       expected-status: 200
       expected-file-body: ${constant.entity.test-data.expected-patch}
+    - name: get-by-business-key-${constant.entity.entity-name}-ok
+      type: GET
+      url: ${constant.rootPath}${constant.entity.entity-base-path}/businessKey/${constant.entity.test-data.business-key}
+      expected-status: 200
+      expected-file-body: ${constant.entity.test-data.expected-patch}
+    - name: delete-${constant.entity.entity-name}-ok
+      type: DELETE
+      headers: x-custom-username=TEST
+      url: ${constant.rootPath}${constant.entity.entity-base-path}/businessKey/${constant.entity.test-data.business-key}
+      expected-status: 204
+    - name: delete-${constant.entity.entity-name}-unknown-business-key
+      type: DELETE
+      headers: x-custom-username=TEST
+      url: ${constant.rootPath}${constant.entity.entity-base-path}/businessKey/UNKNOWN
+      expected-status: 404
 ```
 
-(the reference file also declares `update` and `delete` cases in the same style, and a `application-engine-test.yaml` base fragment that just holds `constant.rootPath: ""`.)
+(the reference file also declares a `find` and an `update`/`PUT` case in the same style, plus a `application-engine-test.yaml` base fragment that just holds `constant.rootPath: ""`.)
+
+Three things to note about the 2.0.0 case list:
+
+- the constants block now carries a `business-key` next to `id`, because the two are used on different URLs: `id` on `GET {base}/{id}` and in the `PATCH` body, `business-key` on `GET`/`DELETE {base}/businessKey/{...}`;
+- the **delete case targets the business-key path** — `DELETE {base}/{id}` no longer exists in the generated API (see [Reactive APIs and REST Clients](Reactive-and-Client)), so a case pointing at it now fails with `405`/`404` instead of deleting anything;
+- the cases run **in declaration order within one suite**, which is why `get-by-business-key` asserts `expected_patch.json` (the preceding `PATCH` case already changed `value` to `12.36`) and why the `delete` cases come last. Ordering is the only form of coupling between cases the engine offers — see below.
 
 **3. Provide JSON fixtures** under `testdata/entity/` — e.g. `expected_get.json` (full document as returned by `GET /entity/{id}`), `new.json` (the POST body), `expected_create.json` (expected response to the create), `expected_patch.json` (expected response after the PATCH).
 
@@ -363,7 +406,7 @@ public class EngineTest extends AbstractTestEngine {
 
 ### How `x-custom-username` flows into the response
 
-The `create` and `patch` cases above set `headers: x-custom-username=TEST`. This custom header is read by the generated resource's context/audit handling (see [Context and Headers](Context-and-Headers)) and used to populate the entity's audit fields — `insertionUser`/`lastModifiedUser` — on [`AbstractDTO`](Entities-and-DTOs). The fixtures illustrate this well: `expected_create.json` simply **omits** `id`/`insertionUser`/`lastModifiedUser` altogether (thanks to the lenient `jsonMatcher`, an omitted expected field is never checked, which is convenient since a freshly-generated id can't be predicted ahead of time), while `expected_patch.json` explicitly asserts the real audit values populated from the header:
+The `create`, `update`, `patch` and `delete` cases above set `headers: x-custom-username=TEST`. This custom header is read by the generated resource's context/audit handling (see [Context and Headers](Context-and-Headers)) and used to populate the entity's audit fields — `insertionUser`/`lastModifiedUser` — on [`AbstractDTO`](Entities-and-DTOs). The fixtures illustrate this well: `expected_create.json` simply **omits** `id`, `businessKey` and the audit fields altogether (thanks to the lenient `jsonMatcher`, an omitted expected field is never checked, which is convenient since a freshly-generated id can't be predicted ahead of time), while `expected_patch.json` explicitly asserts the real audit values populated from the header:
 
 ```json
 {
@@ -378,6 +421,20 @@ The `create` and `patch` cases above set `headers: x-custom-username=TEST`. This
 ```
 
 Because `jsonMatcher` is lenient about extra/omitted actual fields but strict about the fields it does check, this fixture only needs to declare the fields you actually want to assert — `movements` is checked in full here because the fixture includes it, but nothing stops you from omitting fields you don't care about in a given case.
+
+### What `MTAwMDU1` actually is
+
+`MTAwMDU1` is `Base64("100055")`, i.e. `IdUtils.generateId("100055")` applied to the `eventCode` of the first preloaded document. Since 2.0.0 it is the **business key** of that entity, not a derived id: `Entity` declares `businessKeyFields = {"eventCode"}`, and the generated mapper override feeds `businessKey` — the Mongo `_id` is always a random ULID (see [Identifiers](Identifiers)).
+
+It still appears as an `id` in the fixtures and in the `GET {base}/{id}`/`PATCH` cases only because `import-mongo.yaml` deliberately preloads documents whose `_id` **and** `businessKey` are both set to that same readable value:
+
+```yaml
+- _id: "MTAwMDU1"
+  businessKey: "MTAwMDU1"
+  eventCode: "100055"
+```
+
+That is a test-data convenience that keeps one constant usable on both URL shapes. A record created through `POST` behaves differently and is the honest case: its `_id` is a random ULID, while its `businessKey` is still `MTAwMDU1`-style, derived from the `eventCode` in the request body — which is exactly why declaring `businessKeyFields` is the recommended way to get a predictable handle in an engine that cannot capture a response (see [No response capture, no chaining between cases](#no-response-capture-no-chaining-between-cases)).
 
 ## See also
 

@@ -15,7 +15,7 @@ This wiki is the detailed technical reference for the library. For a quick insta
 
 - [Entities and DTOs](Entities-and-DTOs) — the base classes for SQL, MongoDB, and historical (time-validity) entities.
 - [The `@ResourceAPI` Annotation](ResourceAPI-Annotation) — full reference and the generated CRUD endpoints.
-- [Identifiers](Identifiers) — SQL auto-increment vs. MongoDB logical/hash IDs with `IdUtils`.
+- [Identifiers](Identifiers) — the technical `id` that identifies one version (SQL identity column vs. MongoDB ULID) and the `businessKey` that identifies the entity over time, with `businessKeyFields` and `IdUtils`.
 
 ## Feature reference
 

@@ -18,9 +18,9 @@ Never guess these. Ask, wait for answers, then start:
 | Historical (time-validity) entities? | yes / no (can differ per entity) | `AbstractEntityHistorical*` base classes + `AbstractHistoricalDTO` |
 | Reactive endpoints? | yes / no | `@Reactive` on entities; all signatures become `Uni<T>` |
 | Is this service called by other services? | yes / no | `@ResourceClient(configKey)` to generate a typed REST client |
-| Messaging (Kafka / reactive messaging)? | yes / no | test-scope dependency on `smallrye-reactive-messaging-in-memory` |
+| Messaging (Kafka / reactive messaging)? | yes / no | reactive messaging / Kafka extensions (the test-scope `smallrye-reactive-messaging-in-memory` is needed by the test engine anyway, see §7) |
 | Entities to expose, their fields, and base paths | — | the `@ResourceAPI(basePath, dto)` declarations |
-| Business keys per entity (MongoDB only) | field names | `@ResourceAPI(idFields = {...})` for deterministic IDs |
+| Business key per entity — which fields identify it in the domain? | field names, or none | `@ResourceAPI(businessKeyFields = {...})`, the stable identity other entities reference (see §5.7) |
 
 Also ask, when it is not obvious, which **specific endpoints** (beyond CRUD) the user needs — those are the only ones you will hand-write, and the only ones you will test.
 
@@ -65,10 +65,12 @@ If the user genuinely wants a layer never to be generated, do not rely on the na
 )
 ```
 
+`ClassesToGenerate` has exactly four flags: `resource()`, `service()`, `mapper()`, `repository()`, all `true` by default. The REST client is **not** among them — it is generated if and only if the entity also carries `@ResourceClient(configKey = "...")`, which is the only switch for it.
+
 ## 4. Standard workflow
 
 1. Ask the questions in §1.
-2. Set up `pom.xml` (see §8) — dependency + annotation processor paths in the right order.
+2. Set up `pom.xml` (see §8) — dependency + annotation processor paths in the right order. For MongoDB, also apply the runtime setup in §8 (replica set, `quarkus.mongodb.enabled=true`).
 3. For each entity: write the **Model** (entity) and the **DTO**, annotate the entity with `@ResourceAPI` (+ `@Reactive` / `@ResourceClient` / `@Aggregate` as decided).
 4. Compile (`mvn -q compile`) and verify the generated classes exist under `target/generated-sources/annotations`. Do not proceed until generation is clean.
 5. Only now, add specific business logic (`*BusinessService`) and specific endpoints (`*Controller`).
@@ -84,7 +86,7 @@ Always respect the MVC layering, including in hand-written code: **Controller �
 Extend the right base class, annotate with `@ResourceAPI`, use `@SuperBuilder` (**not** `@Builder` — the build fails otherwise, because MapStruct needs builders across the inheritance chain).
 
 ```java
-@ResourceAPI(basePath = "/products", dto = ProductDTO.class, idFields = {"sku"})
+@ResourceAPI(basePath = "/products", dto = ProductDTO.class, businessKeyFields = {"sku"})
 @MongoEntity(collection = "product")
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -106,7 +108,16 @@ Base class selection:
 | MongoDB | `AbstractEntityMongo` | `AbstractEntityHistoricalMongo` |
 | SQL | `AbstractEntitySQL` | `AbstractEntityHistoricalSQL` |
 
-Audit fields (`insertionUser`, `lastModifiedUser`, `insertionDate`, `lastModifiedDate`) come from the base class and are populated automatically from the request context — never set them by hand.
+**MongoDB must run as a replica set** (a single node is fine) in every environment — dev, test and production. The generated Mongo services write inside transactions (blocking: `@Transactional` on every write since 1.5.14; reactive: `Panache.withTransaction` around `create`, `upsert`, `patch` and `deleteByBusinessKey`), which a standalone `mongod` rejects; the driver then reports a misleading "does not support retryable writes" error (or, for `PATCH`, `Transaction numbers are only allowed on a replica set member or mongos`). Setup in §8.
+
+Fields managed by the library — **never set any of these by hand**:
+
+| Field | Comes from | Managed by |
+|---|---|---|
+| `insertionUser`, `lastModifiedUser`, `insertionDate`, `lastModifiedDate` | `AbstractEntity` | populated from the request context on every write |
+| `businessKey` | `AbstractEntity` | assigned once at creation (see §5.7); immutable afterwards |
+| `id` | `AbstractEntityMongo` / `AbstractEntitySQL` | random ULID on Mongo, identity column on SQL; identifies **one version** |
+| `startValidityDate`, `endValidityDate` | `AbstractEntityHistorical` | the library opens and closes versions; writing them yourself corrupts the history |
 
 ### 5.2 DTO
 
@@ -129,6 +140,8 @@ public class ProductDTO extends AbstractDTO {
 }
 ```
 
+`AbstractDTO` already carries `id`, `businessKey` and the four audit fields — never redeclare them, and never put a `@NotNull` on `id` or `businessKey`: callers do not supply them on `POST`. Clients send `businessKey` on `PUT` (it is how `upsert` resolves the target) and `id` on `PATCH`. Any `businessKey` sent on a later write is ignored, so do not build logic on it being writable.
+
 ### 5.3 Repository
 
 Do not write one unless the generated Panache repository genuinely cannot express a query. If you must, name it `<Entity>CustomRepository`, make it `@ApplicationScoped`, and inject the generated `<Entity>Repository` (it is a Panache repository) rather than reimplementing persistence from scratch.
@@ -140,13 +153,15 @@ One per functional area. `@ApplicationScoped`, injects the **generated** service
 Generated blocking service API (`AbstractEntityRestService<ENTITY, DTO>`):
 
 ```java
-DTO findById(String id);
+DTO findById(String id);                    // one version, by technical id
+DTO findByBusinessKey(String businessKey);  // the open version, by stable key
 List<DTO> search(FindDTO findDTO);
 Long count(FindDTO findDTO);
 DTO create(DTO dto);
 DTO upsert(DTO dto);
 DTO patch(DTO dto);
-void deleteById(String id);
+void deleteById(String id);                 // physical delete of one version — NOT exposed by the generated REST API
+void deleteByBusinessKey(String businessKey);
 <T> List<T> aggregate(List<FieldPair> groupBy, List<FieldMap> aggregateBy, String elementField, String unwindFields, FindDTO findDTO, Class<T> clazz);
 <T> ResultDTO<T> aggregateAndCount(List<FieldPair> groupBy, List<FieldMap> aggregateBy, String elementField, String unwindFields, FindDTO findDTO, Class<T> clazz);
 ```
@@ -198,7 +213,7 @@ public class ProductController {
 }
 ```
 
-A controller may share the same `@Path` root as the generated resource, as long as the sub-paths do not collide with the generated ones (`/{id}`, `/find`, `/findAndCount`, and the bare base path for `GET`/`POST`/`PUT`/`PATCH`).
+A controller may share the same `@Path` root as the generated resource, as long as the sub-paths do not collide with the generated ones (`/{id}`, `/businessKey/{businessKey}`, `/find`, `/findAndCount`, and the bare base path for `GET`/`POST`/`PUT`/`PATCH`) — see the endpoint table in §5.7.
 
 If no specific business logic exists yet, the controller may inject the generated `<Entity>Service` directly — but the moment a rule appears, move it into a `*BusinessService`.
 
@@ -214,6 +229,67 @@ public interface ProductCustomMapper {
 }
 ```
 
+### 5.7 Business keys, historization and the generated endpoints
+
+Every entity has **two** identifiers, and confusing them is the most expensive mistake you can make in a domain model:
+
+| | `id` | `businessKey` |
+|---|---|---|
+| Identifies | **one version** of the entity | **the entity over time** |
+| Generated as | random ULID (Mongo) / identity column (SQL) | hash of `businessKeyFields`, or a random ULID when none are declared |
+| Stable? | no — a new version of a historical entity gets a new `id` | yes — never regenerated, immutable after creation |
+| Use it to | address a specific version (`GET {base}/{id}`, `PATCH`) | reference the entity from other entities, and from clients |
+
+**Always store the `businessKey` when one entity points at another.** Never store an `id` as a foreign key: on a historical entity it points at a version that the next update turns into history.
+
+Declare the key when the domain has one:
+
+```java
+@ResourceAPI(basePath = "/products", dto = ProductDTO.class, businessKeyFields = {"sku"})
+```
+
+- **Declared**: the generated mapper derives the key from those fields with `IdUtils.generateId(getSku(), ...)`, so the same business values always yield the same key.
+- **Not declared**: a random ULID is assigned once, at creation. A value supplied by the client on `POST` is accepted and kept.
+
+Rules the library enforces for you — **do not reimplement them**:
+
+| Rule | Behaviour |
+|---|---|
+| Immutability | `patchToEntity` ignores `id` and `businessKey`, so a client cannot overwrite the key directly. On a **historical** entity, changing a declared key field is rejected with `409` (`EM_BUSINESS_KEY_IMMUTABLE`) when the new version is written |
+| Uniqueness | checked by the service inside the write transaction (`create` / `upsert`) → `409` (`EM_BUSINESS_KEY_DUPLICATED`). One open version per key for historical entities, absolute otherwise |
+| Required | a blank business key on `PUT` / by-key lookups returns `400` (`EM_BUSINESS_KEY_REQUIRED`) |
+
+Treat a declared business key field as **write-once**: a `PATCH`/`PUT` that changes one is rejected with `409` (`EM_BUSINESS_KEY_IMMUTABLE`), on historical and non-historical entities alike. If a business key field can legitimately change, do not declare it in `businessKeyFields`. Note the one case the check cannot catch: a `PUT` whose body changes a declared key field resolves the lookup with the *recomputed* key, so it finds nothing and creates a second entity instead — by definition, a different business key is a different entity.
+
+Honest caveat on uniqueness: the `409` comes from `create`; `upsert` cannot raise it, because an unknown key is a create by definition. And the transaction gives **atomicity, not uniqueness** — under true concurrency two callers can both pass the check and both insert. If duplicates are unacceptable, add a unique index — the only hard guarantee. On MongoDB call `ensureBusinessKeyUniqueIndex()` on the generated repository from a `StartupEvent` observer (it is partial on the open versions for a historical entity); on SQL create a partial unique index in your migration. The library never creates it for you.
+
+`PUT` (`upsert`) resolves the open version by `businessKey`:
+
+| Situation | Result |
+|---|---|
+| key unknown | create |
+| historical entity | the open version is closed (`endValidityDate`) and a **new version** is inserted with the same `businessKey` |
+| non-historical entity | updated in place |
+
+Generated endpoints (`{base}` = your `basePath`):
+
+| Verb | Path | Does |
+|---|---|---|
+| `GET` | `{base}/{id}` | one version, by technical id |
+| `GET` | `{base}/businessKey/{businessKey}` | the open version, by stable key |
+| `GET` | `{base}` | search (query params: `query`, `orderBy`, `orderDirection`, `page`, `limit`) |
+| `POST` | `{base}/find` | search with a `FindDTO` body |
+| `POST` | `{base}/findAndCount` | search + `totalCount` (`ResultDTO`) |
+| `POST` | `{base}` | create → `201` |
+| `PUT` | `{base}` | upsert by business key |
+| `PATCH` | `{base}` | partial update of the version identified by `id` in the body, ignoring null fields |
+| `DELETE` | `{base}/businessKey/{businessKey}` | historical → logical close (`endValidityDate = now`), history kept; non-historical → physical delete |
+
+Two deliberate absences:
+
+- **There is no `DELETE {base}/{id}`.** It was removed in 2.0.0. `deleteById` still exists on the generated service; if a caller genuinely needs to drop a single version, expose it from your own `*Controller` — and say so explicitly to the user, because it destroys history.
+- **There is no `PATCH` by business key.** `patch` needs the `id` to run its "`409` if that version is already closed" check (`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID`). To patch by business key, resolve it first with `findByBusinessKey`, then `patch` the returned DTO.
+
 ## 6. Library features you must use
 
 Prefer these over hand-rolled equivalents. Each links to its full reference page.
@@ -227,6 +303,8 @@ throw new CustomException(Response.Status.NOT_FOUND, "Product not found: " + id)
 ```
 
 Constructors: `()`, `(Throwable)`, `(Status)`, `(Status, String)`, `(Status, Throwable)`, `(Status, String, Throwable)`; plus a builder with `status`, `message` and an `extra` map for structured context. For a new exception type with dedicated handling, implement `ExceptionStrategy<T>` as an `@ApplicationScoped` bean — it is discovered automatically. See [Exception Handling and Strategy](https://github.com/nashcrash/autorest-quarkus/wiki/Exception-Handling-and-Strategy).
+
+MongoDB duplicate-key errors are mapped to `409 Conflict` by the built-in `MongoWriteExceptionStrategy` **only if the application sets `quarkus.mongodb.enabled=true`** in `application.properties`. The bean is guarded by `@UnlessBuildProperty(name = "quarkus.mongodb.enabled", stringValue = "false")` with `enableIfMissing = false`, so without the property it is not registered and a duplicate key becomes a generic 500. The key is not a real Quarkus property (Quarkus only logs a warning for it) — set it anyway in every MongoDB project.
 
 ### 6.2 Headers and context — `ContextBean`
 
@@ -256,7 +334,32 @@ List<ProductDTO> products = productService.search(
         FindDTO.builder().query(query).page(0).limit(50).build());
 ```
 
-For historical entities, use `andHistoricalReference(startField, endField, referenceInstant)` to select the record valid at a given instant. Other methods: `andEq/andNe/andIn/andNotIn/andLt/andGt/andLte/andGte/andNotMatch/andIsNull/andIsNotNull/andBetween/andNotBetween/or/addSegment`. See [Querying and Filtering](https://github.com/nashcrash/autorest-quarkus/wiki/Querying-and-Filtering).
+Factories: `QueryBuilder.getMongoQueryBuilder()` / `QueryBuilder.getSQLQueryBuilder()` — pick the one matching the entity's database. Full method list:
+
+| Group | Methods |
+|---|---|
+| Comparison | `andEq`, `andNe`, `andIn`, `andNotIn`, `andLt`, `andGt`, `andLte`, `andGte` |
+| Null | `andIsNull`, `andIsNotNull` |
+| Text | `andMatch(field, value)`, `andMatch(field, value, caseInsensitive)`, `andNotMatch(field, value)`, `andNotMatch(field, value, caseInsensitive)` |
+| Ranges | `andBetween`, `andNotBetween`, `andAutoBetween` (degrades to `gte`/`lte` when one bound is null) |
+| Time validity | `andCurrentVersion(endField)`, `andHistoricalReference(startField, endField, reference)` |
+| Composition | `or(QueryBuilder...)`, `addSegment(String)`, `build()` |
+| Static helper | `QueryBuilder.cleanMatchString(value)` — escapes regex/LIKE metacharacters, always wrap user input in it before `andMatch` |
+| Date rendering | `withDateFormatter(DateTimeFormatter)`, `withDateTimeFormatter(DateTimeFormatter)` |
+
+**"Valid at a date" is not "the current version"** — choose deliberately for historical entities:
+
+- `andCurrentVersion(endField)` → the **open** version only (`endField IS NULL`). This is what you want for "the product as it is now".
+- `andHistoricalReference(startField, endField, reference)` → the version valid at that instant/date, on the `[start, end)` convention (`start <= reference AND (end > reference OR end IS NULL)`). Called with `Instant.now()` it also matches a version that was already closed with a **future** end date, so it is **not** a synonym for "current".
+
+```java
+String openOnly = QueryBuilder.getMongoQueryBuilder()
+        .andEq("category", category)
+        .andCurrentVersion(AbstractEntityHistoricalMongo.Fields.endValidityDate)   // "endValidityDate"
+        .build();
+```
+
+See [Querying and Filtering](https://github.com/nashcrash/autorest-quarkus/wiki/Querying-and-Filtering).
 
 ### 6.4 Strategy pattern — `@Strategy`
 
@@ -301,9 +404,11 @@ Accumulators: `FIRST`, `LAST`, `SUM`, `AVG`, `MIN`, `MAX`, `COUNT`. Use `unwind`
 
 ### 6.6 Identifiers — `IdUtils`
 
-- **SQL**: the id is an auto-increment `Long`. Nothing to do.
-- **MongoDB**: by default a random ULID is assigned. If the entity has a business key, declare it — `@ResourceAPI(idFields = {"sku"})` — so the id becomes a deterministic hash of those fields, which makes upserts idempotent by business key.
-- Need an id outside the mapper? Use `IdUtils.generateId(Object... keys)` (Base64 of the `|`-joined keys), `IdUtils.decodeId(String)`, `IdUtils.randomULID()` (sortable) or `IdUtils.randomUUID()`. Never hand-roll id generation.
+The technical `id` identifies **one version** and is never derived from business fields: a random ULID on MongoDB, an identity column (`Long`) on SQL. The `businessKey` is the **stable reference** — the same on every version of a historical entity — and it is what `upsert` resolves on, what by-key endpoints take, and what other entities must store. Full rules in §5.7.
+
+- Declare the key where the domain has one: `@ResourceAPI(businessKeyFields = {"sku"})`. The generated mapper then derives it with `IdUtils.generateId(...)` over those getters; with no `businessKeyFields`, a random ULID is assigned once at creation.
+- Never compute, overwrite or "fix up" `id` or `businessKey` in your own code — the mapper does it, and the service refuses changes with `409`.
+- Need an id for something else (a correlation key, a synthetic code)? Use `IdUtils.generateId(Object... keys)` (Base64 of the `|`-joined keys; `Instant`/`ZonedDateTime`/`LocalDateTime`/`LocalDate` are normalised to ISO first), `IdUtils.decodeId(String)` (returns the parts), `IdUtils.randomULID()` (sortable) or `IdUtils.randomUUID()`. Never hand-roll id generation.
 
 See [Identifiers](https://github.com/nashcrash/autorest-quarkus/wiki/Identifiers).
 
@@ -374,13 +479,13 @@ public class EngineTest extends AbstractTestEngine {
 |---|---|
 | MongoDB | `de.flapdoodle.embed:de.flapdoodle.embed.mongo` |
 | SQL | `io.quarkus:quarkus-jdbc-h2` |
-| Kafka / reactive messaging | `io.smallrye.reactive:smallrye-reactive-messaging-in-memory` |
+| Always (the test engine injects the `InMemoryConnector`, even without messaging) | `io.smallrye.reactive:smallrye-reactive-messaging-in-memory` |
 
 See [Testing](https://github.com/nashcrash/autorest-quarkus/wiki/Testing).
 
 ## 8. `pom.xml` template
 
-Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at the time of writing).
+Java 21. Replace `LIBRARY_VERSION` with the version your project targets. **This file documents 2.0.0**, which is a breaking release: business keys, the by-business-key endpoints and the removal of `DELETE {base}/{id}` (§5.7) do not exist in 1.x, and `idFields` was renamed to `businessKeyFields`. The last published 1.x was 1.5.17 — if the project is pinned there, these instructions do not apply as written.
 
 ```xml
 <properties>
@@ -388,6 +493,7 @@ Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at 
     <autorest-quarkus.version>LIBRARY_VERSION</autorest-quarkus.version>
     <mapstruct.version>1.5.5.Final</mapstruct.version>
     <lombok.version>1.18.38</lombok.version>
+    <lombok-mapstruct.version>0.2.0</lombok-mapstruct.version>
     <!-- optional: narrows the test-properties classpath scan -->
     <autorest.testengine.scan-package>com.example.myapp</autorest.testengine.scan-package>
 </properties>
@@ -410,6 +516,7 @@ Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at 
     </dependency>
 
     <!-- pick ONE persistence stack -->
+    <!-- on 2.0.0 nothing extra is needed; MongoDB-only on autorest 1.5.14-1.5.16 also needs jakarta.persistence-api, see the note below -->
     <dependency>
         <groupId>io.quarkus</groupId>
         <artifactId>quarkus-mongodb-panache</artifactId>
@@ -435,7 +542,12 @@ Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at 
         <scope>test</scope>
     </dependency>
     <!-- SQL instead of MongoDB:  io.quarkus:quarkus-jdbc-h2  (test scope) -->
-    <!-- messaging:               io.smallrye.reactive:smallrye-reactive-messaging-in-memory  (test scope) -->
+    <dependency>
+        <!-- always needed by the test engine (InMemoryConnector), even without messaging -->
+        <groupId>io.smallrye.reactive</groupId>
+        <artifactId>smallrye-reactive-messaging-in-memory</artifactId>
+        <scope>test</scope>
+    </dependency>
 </dependencies>
 
 <build>
@@ -445,12 +557,17 @@ Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at 
             <artifactId>maven-compiler-plugin</artifactId>
             <configuration>
                 <parameters>true</parameters>
-                <!-- ORDER MATTERS: lombok, then autorest, then mapstruct -->
+                <!-- ORDER MATTERS: lombok, then lombok-mapstruct-binding, then autorest, then mapstruct -->
                 <annotationProcessorPaths>
                     <path>
                         <groupId>org.projectlombok</groupId>
                         <artifactId>lombok</artifactId>
                         <version>${lombok.version}</version>
+                    </path>
+                    <path>
+                        <groupId>org.projectlombok</groupId>
+                        <artifactId>lombok-mapstruct-binding</artifactId>
+                        <version>${lombok-mapstruct.version}</version>
                     </path>
                     <path>
                         <groupId>io.github.nashcrash.autorest</groupId>
@@ -479,16 +596,46 @@ Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at 
 </build>
 ```
 
+**Note — `jakarta.persistence` on MongoDB-only projects.** From 1.5.17 (and so on 2.0.0) `autorest-quarkus-api` brings `jakarta.persistence-api` itself: nothing to add. With 1.5.14–1.5.16, a project without Hibernate fails in `javac` with `cannot access jakarta.persistence.MappedSuperclass` (the shared `AbstractEntity` root is a `@MappedSuperclass`). Upgrade, or add this workaround (no `<version>`: it is managed by the Quarkus BOM):
+
+```xml
+<dependency>
+    <groupId>jakarta.persistence</groupId>
+    <artifactId>jakarta.persistence-api</artifactId>
+    <scope>provided</scope>
+</dependency>
+```
+
+**MongoDB runtime setup.** Run MongoDB as a replica set in dev and production too, not only in tests (§5.1) — a single node is enough. Local example:
+
+```bash
+mongod --replSet rs0 --dbpath <data-dir>
+mongosh --eval "rs.initiate()"
+```
+
+`application.properties`:
+
+```properties
+# required: Panache ignores the database segment of the connection string
+quarkus.mongodb.database=<db-name>
+quarkus.mongodb.connection-string=mongodb://localhost:27017/?replicaSet=rs0
+# alternatively: mongodb://localhost:27017/?directConnection=true
+# not a real Quarkus key (Quarkus logs a warning): it activates MongoWriteExceptionStrategy, see §6.1
+quarkus.mongodb.enabled=true
+```
+
 ## 9. Definition of done
 
-- [ ] The user was asked about database, historical entities, reactive, and client generation before any code was written.
+- [ ] The user was asked about database, historical entities, reactive, client generation, and the business key of each entity before any code was written.
 - [ ] `mvn -q compile` succeeds and `target/generated-sources/annotations` contains `<Entity>Repository`, `<Entity>Mapper`, `<Entity>Service`, `<Entity>Resource` for every annotated entity.
 - [ ] No hand-written class is named `<Entity>Repository`, `<Entity>Mapper`, `<Entity>Service` or `<Entity>Resource`.
 - [ ] No hand-written CRUD: every plain create/read/update/delete/search goes through the generated service.
 - [ ] Every hand-written endpoint lives in a `*Controller`; every business rule lives in a `*BusinessService`.
 - [ ] Model and DTO are separate; all conversions go through MapStruct.
 - [ ] Errors are `CustomException`; headers are read from `ContextBean`; filters are built with `QueryBuilder`.
+- [ ] Business keys and historization (§5.7): every entity with a domain key declares `businessKeyFields`; cross-entity references store `businessKey`, never `id`; no code sets `id`, `businessKey`, `startValidityDate` or `endValidityDate`; no hand-written uniqueness check duplicates the service's; historical entities are closed with `DELETE {base}/businessKey/{businessKey}`, never deleted physically.
 - [ ] Grouped/summary endpoints were proposed as `@Aggregate` where MongoDB is in use.
+- [ ] MongoDB: the connection string points to a replica set, and `quarkus.mongodb.enabled=true` is in `application.properties`.
 - [ ] YAML test cases exist for the hand-written endpoints only, and `mvn -q test` passes.
 
 ## 10. Anti-patterns — never do these
@@ -506,5 +653,10 @@ Java 21. Replace `LIBRARY_VERSION` with the latest published version (1.5.13 at 
 | `if/else` or `switch` on a type discriminator | `@Strategy` + `StrategyLiteral` |
 | Reading headers with `@HeaderParam` and passing them down | `ContextBean` |
 | Setting `insertionUser`/`insertionDate` manually | Populated automatically from context |
+| Setting `endValidityDate` (or `startValidityDate`) by hand to "close" a record | `DELETE {base}/businessKey/{businessKey}`, or `patch`/`upsert` — the library opens and closes versions |
+| Physically deleting a historical row (`deleteById`, a repository `delete`) | Logical close by business key; the history must survive |
+| Treating `id` as a stable reference, or storing it as a foreign key | Store `businessKey`; `id` identifies one version and changes on every new one |
+| Writing your own "does this business key already exist?" check | The generated service checks it inside the write transaction and returns `409` |
+| Setting `id` or `businessKey` in code to force an update | `PUT` (upsert) resolves the open version by `businessKey` |
 | JUnit tests for generated CRUD endpoints | YAML cases for your own endpoints only |
 | `autorest.testengine.scan-package` in `application.properties` | Surefire `systemPropertyVariables` |

@@ -8,28 +8,42 @@ Source: `io.github.nashcrash.autorest.api.ResourceAPI`.
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.SOURCE) // Active only during compilation
 public @interface ResourceAPI {
+    /**
+     * The base path for the API (e.g., "/orders").
+     */
     String basePath();
 
+    /**
+     * The Data Transfer Object (DTO) class to be used for input/output mapping.
+     */
     Class<? extends AbstractDTO> dto();
 
-    String[] idFields() default {};
-
-    ClassesToGenerate generate() default @ClassesToGenerate(
-            resource = true, service = true, mapper = true, repository = true, client = true
-    );
+    /**
+     * Business fields the business key is derived from, as a hash of their values.
+     * When left empty, the business key is generated once, at creation, as a random ULID.
+     * It never feeds the technical id, which is always generated per version.
+     */
+    String[] businessKeyFields() default {};
 
     /**
-     * Configure classes to generate
+     * Configure classes to generate.
+     * The REST client is not listed here: it is generated if and only if the entity
+     * is also annotated with {@link ResourceClient}.
      */
     @interface ClassesToGenerate {
         boolean resource() default true;
         boolean service() default true;
         boolean mapper() default true;
         boolean repository() default true;
-        boolean client() default true;
     }
+
+    ResourceAPI.ClassesToGenerate generate() default @ResourceAPI.ClassesToGenerate(
+            resource = true, service = true, mapper = true, repository = true
+    );
 }
 ```
+
+> **Breaking change in 2.0.0** — `idFields()` is now `businessKeyFields()` and feeds the entity's `businessKey`, not its `id`; and `ClassesToGenerate.client()` is gone, because `@ResourceClient` is the only switch for client generation.
 
 The annotation has `RetentionPolicy.SOURCE`: it only exists for the annotation processor to read during compilation and leaves no trace in the compiled bytecode.
 
@@ -39,13 +53,13 @@ The annotation has `RetentionPolicy.SOURCE`: it only exists for the annotation p
 |---|---|---|---|---|
 | `basePath()` | `String` | yes | — | The JAX-RS base path for the generated resource, e.g. `"/orders"`. Used as the `@Path` value on the generated `*Resource` class; every generated endpoint is rooted under this path. |
 | `dto()` | `Class<? extends AbstractDTO>` | yes | — | The Data Transfer Object used as the request/response body for every generated endpoint. See [Entities and DTOs](Entities-and-DTOs) for the `AbstractDTO` contract and how entity/DTO mapping works. |
-| `idFields()` | `String[]` | no | `{}` (empty array) | Only meaningful for MongoDB entities. When set, the generated Mapper computes a deterministic hash id from the named entity fields instead of relying on a random ULID. See [Identifiers](Identifiers) for the full mechanism, encoding, and a worked example. |
-| `generate()` | `ResourceAPI.ClassesToGenerate` | no | all flags `true` | Selectively disables generation of one or more layers (`resource`, `service`, `mapper`, `repository`, `client`). See [Controlling which classes get generated](#controlling-which-classes-get-generated) below. |
+| `businessKeyFields()` | `String[]` | no | `{}` (empty array) | The business fields the entity's `businessKey` is derived from. Works for **both** SQL and MongoDB entities, since `businessKey` is a `String` field on `AbstractEntity`. When set, the generated Mapper overrides `addExtraEntityData` and computes the key as `IdUtils.generateId(<getters>)` — a deterministic, decodable hash of those field values. When left empty, the key is a random ULID assigned once at creation (a client-supplied value is accepted). It never feeds the technical `id`, which is always generated per version. See [Identifiers and business keys](Identifiers) for the full mechanism, encoding, immutability and uniqueness rules, and a worked example. |
+| `generate()` | `ResourceAPI.ClassesToGenerate` | no | all four flags `true` | Selectively disables generation of one or more layers (`resource`, `service`, `mapper`, `repository`). There is no `client` flag: the Client is generated if and only if `@ResourceClient` is present. See [Controlling which classes get generated](#controlling-which-classes-get-generated) below. |
 
 ## Minimal usage example
 
 ```java
-@ResourceAPI(basePath = "/orders", dto = OrderDTO.class, idFields = {"orderCode"})
+@ResourceAPI(basePath = "/orders", dto = OrderDTO.class, businessKeyFields = {"orderCode"})
 @Entity
 public class Order extends AbstractEntityMongo {
     private String orderCode;
@@ -57,7 +71,9 @@ This single annotation causes the processor to generate (in the same package, un
 
 ## Controlling which classes get generated
 
-By default, `@ResourceAPI` generates all five layers: Repository, Mapper, Service, Resource, and — only if `@ResourceClient` is also present — Client. The `generate()` attribute lets you turn off any subset of these, independently of each other, via the nested `ResourceAPI.ClassesToGenerate` annotation shown in the source block above.
+By default, `@ResourceAPI` generates four layers: Repository, Mapper, Service and Resource. The `generate()` attribute lets you turn off any subset of these, independently of each other, via the nested `ResourceAPI.ClassesToGenerate` annotation shown in the source block above.
+
+A fifth artifact, the **Client**, is not covered by `generate()` at all: it is generated **if and only if** the entity also carries `@ResourceClient`. Adding that annotation is the only way to ask for a client, and removing it is the only way to suppress one — see [Reactive APIs and REST Clients](Reactive-and-Client). (In 1.x there was a `client()` flag defaulting to `true`, and a bug in the processor's condition meant a client was generated for every entity regardless of `@ResourceClient`; both the flag and the bug are gone in 2.0.0.)
 
 Example — generate everything except the Resource (JAX-RS controller), because you want to hand-write a custom controller with extra endpoints on top of the generated Service:
 
@@ -72,11 +88,11 @@ public class Order extends AbstractEntityMongo {
 }
 ```
 
-The other four flags keep their default (`true`), so `OrderRepository`, `OrderMapper` and `OrderService` are still generated as usual; only `OrderResource` is skipped, leaving you free to hand-write your own `OrderResource` (or any class/shape you like) wired to the generated `OrderService`.
+The other three flags keep their default (`true`), so `OrderRepository`, `OrderMapper` and `OrderService` are still generated as usual; only `OrderResource` is skipped, leaving you free to hand-write your own `OrderResource` (or any class/shape you like) wired to the generated `OrderService`. This is also the idiomatic way to expose `deleteById(String)` — the service still has it, but the generated API no longer publishes `DELETE /{id}`.
 
 ### How `generate` interacts with the "already exists" skip mechanism
 
-`generate` and the "skip if a class with that name already exists" mechanism (see [Core Concepts](Core-Concepts)) are two **independent** gates. Each of the five generation steps in `AutoRestProcessor.processElement` checks both, ANDed together, e.g.:
+`generate` and the "skip if a class with that name already exists" mechanism (see [Core Concepts](Core-Concepts)) are two **independent** gates. Each generation step in `AutoRestProcessor.processElement` checks both, ANDed together, e.g.:
 
 ```java
 if (genericRestApiDTO.isResource() && checkExists(genericRestApiDTO, "Resource")) {
@@ -89,7 +105,7 @@ So there are two different ways to end up without a generated class for a given 
 - **Set `generate`'s flag to `false`** — the processor never even attempts generation for that layer, regardless of whether a same-named class exists.
 - **Leave the `generate` flag at its default `true`, but hand-write a class with the expected generated name** (e.g. `OrderResource`) in the same package — the processor detects it via the existing `checkExists(...)` check and logs `SKIPPED : Class ... already present` instead of overwriting it.
 
-In practice, `generate` is the explicit, declarative way to say "I will never want a generated X for this entity" (for example, disabling `client` when there's no `@ResourceClient` on the entity is a no-op, since `client` generation already requires `@ResourceClient` to be present — see [Reactive APIs and REST Clients](Reactive-and-Client)); the "already exists" mechanism remains the way to override one layer's *implementation* while still letting the processor generate the rest.
+In practice, `generate` is the explicit, declarative way to say "I will never want a generated X for this entity"; the "already exists" mechanism remains the way to override one layer's *implementation* while still letting the processor generate the rest. The Client sits outside `generate` entirely — its gate is the presence of `@ResourceClient` ANDed with the same `checkExists(...)` check, see [Reactive APIs and REST Clients](Reactive-and-Client).
 
 ## Generated CRUD endpoints
 
@@ -102,6 +118,10 @@ public interface RestResource<DTO> {
     @GET
     @Path("/{id}")
     DTO getById(@PathParam("id") String id);
+
+    @GET
+    @Path("/businessKey/{businessKey}")
+    DTO getByBusinessKey(@PathParam("businessKey") String businessKey);
 
     @GET
     List<DTO> search(@QueryParam("query") String query,
@@ -129,25 +149,28 @@ public interface RestResource<DTO> {
     DTO patch(@Valid DTO dto);
 
     @DELETE
-    @Path("/{id}")
-    void deleteById(@PathParam("id") String id);
+    @Path("/businessKey/{businessKey}")
+    void deleteByBusinessKey(@PathParam("businessKey") String businessKey);
 }
 ```
 
-The reactive equivalent, `io.github.nashcrash.autorest.common.entity.reactive.ReactiveResource<DTO>`, has identical method names, parameters and HTTP-verb annotations, with every return type wrapped in `io.smallrye.mutiny.Uni<T>` (e.g. `Uni<DTO> getById(...)`, `Uni<Void> deleteById(...)`).
+The reactive equivalent, `io.github.nashcrash.autorest.common.entity.reactive.ReactiveResource<DTO>`, has identical method names, parameters and HTTP-verb annotations, with every return type wrapped in `io.smallrye.mutiny.Uni<T>` (e.g. `Uni<DTO> getById(...)`, `Uni<Void> deleteByBusinessKey(...)`).
+
+> **Breaking change in 2.0.0** — `DELETE /{id}` is no longer part of the generated API. The service still exposes `void deleteById(String id)` (`Uni<Void>` in the reactive flavour), so you can publish it from your own controller if you really want to delete a single version physically; the generated API deletes by business key instead. There is also deliberately **no** `PATCH` by business key: `patch` keeps requiring the `id`, because the id is what enables the "409 if that version is already closed" optimistic check.
 
 All paths below are relative to the entity's `basePath`:
 
 | Verb | Path | Request | Response | Notes |
 |---|---|---|---|---|
-| `GET` | `/{id}` | path param `id` | `DTO` | Fetch a single resource by id. |
+| `GET` | `/{id}` | path param `id` | `DTO` | Fetch **one version** by its technical id. `404` with `EM_ENTITY_NOT_FOUND_WITH_ID` when it does not exist (`400`/`EM_INVALID_ID` on SQL when the id is not numeric). |
+| `GET` | `/businessKey/{businessKey}` | path param `businessKey` | `DTO` | Fetch the entity by its stable business key: the **current** version (null `endValidityDate`) of a historical entity, the entity itself otherwise. `404` with `EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. See [Identifiers and business keys](Identifiers). |
 | `GET` | `/` | query params `query`, `orderBy[]`, `orderDirection[]`, `page`, `limit` | `List<DTO>` | Search/list with filtering, sorting and pagination. See [Querying and Filtering](Querying-and-Filtering) for the meaning of each parameter. |
 | `POST` | `/find` | JSON body `FindDTO` | `List<DTO>` | Same search semantics as the `GET` variant, but with the filter/sort/pagination criteria passed as a JSON body instead of query params — useful when `query` is too large or complex for a query string. |
 | `POST` | `/findAndCount` | JSON body `FindDTO` | `ResultDTO<DTO>` | Same search as `find`, but the response also carries the total matching count (`totalCount`) plus the echoed `page`/`limit`, for building paginated UIs. |
-| `POST` | `/` | JSON body `DTO` | `DTO` (HTTP 201) | Create a new resource. Returns `201 Created` with the created representation. |
-| `PUT` | `/` | JSON body `DTO` | `DTO` | Upsert: creates the resource if it doesn't exist, replaces it otherwise. |
-| `PATCH` | `/` | JSON body `DTO` | `DTO` | Partial update: null fields in the request body are ignored, only non-null fields overwrite the existing resource. |
-| `DELETE` | `/{id}` | path param `id` | none | Delete a resource by id. |
+| `POST` | `/` | JSON body `DTO` | `DTO` (HTTP 201) | Create a new resource. Returns `201 Created` with the created representation, including the generated `id` and `businessKey`. Rejected with `409`/`EM_BUSINESS_KEY_DUPLICATED` when the business key is already taken. |
+| `PUT` | `/` | JSON body `DTO` | `DTO` | Upsert **by business key**: the service resolves the open version via `findCurrentByBusinessKey(...)` on the key carried by (or derived from) the payload. Unknown key → create; found and **historical** → close that version (`endValidityDate`, taken from the payload or `now`) and insert a new open version with a fresh `id` and the same `businessKey`; found and non-historical → update in place. Null fields of the body are ignored, as in `PATCH`. |
+| `PATCH` | `/` | JSON body `DTO` | `DTO` | Partial update of **one version**, addressed by the `id` in the body: null fields are ignored, only non-null fields are applied (`id` and `businessKey` are always ignored). A historical entity is versioned exactly like in `PUT`; patching a version that is already closed fails with `409`/`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID`, and changing one of the declared `businessKeyFields` so that the recomputed key differs fails with `409`/`EM_BUSINESS_KEY_IMMUTABLE`. |
+| `DELETE` | `/businessKey/{businessKey}` | path param `businessKey` | none | Historical entity: **logical close** — the current version gets `endValidityDate = now` and the history is kept. Non-historical entity: physical delete. `404`/`EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. |
 
 If the entity is annotated with `@Aggregate` (see [Aggregate Pipelines](Aggregate-Pipelines)), the processor additionally generates `GET`/`POST` aggregation endpoints under the path configured on each `@Aggregate`, alongside the CRUD endpoints described above.
 
@@ -162,8 +185,11 @@ paths:
   /products/{id}:
     get:            # GET /{id} -> DTO
       summary: Get a resource by ID
-    delete:         # DELETE /{id} -> none
-      summary: Delete a resource by ID
+  /products/businessKey/{businessKey}:
+    get:            # GET /businessKey/{businessKey} -> DTO
+      summary: "Get a resource by business key: the current version of a historical entity"
+    delete:         # DELETE /businessKey/{businessKey} -> none
+      summary: "Delete a resource by business key: a historical entity is closed, not removed"
   /products:
     get:            # GET / -> List<DTO>
       summary: Search resources with filtering and pagination
@@ -183,6 +209,8 @@ paths:
 
 (trimmed to the `summary` of each operation for readability — see [Getting Started](Getting-Started) for the full document, including the `ProductDTO`/`FindDTO`/`ResultDTOProductDTO` schemas referenced by these paths).
 
+Two notes on the attached `products.swagger.yaml`, which was captured before 2.0.0 and still shows the 1.x shape: the `/products/businessKey/{businessKey}` path (with its `get` and `delete`) is new, the `delete` under `/products/{id}` is gone, and the `ProductDTO` schema now carries a `businessKey` property (`type: string`) next to `id`, because the field is declared on `AbstractDTO` — see [Identifiers and business keys](Identifiers).
+
 ## Skipping generation when a class already exists
 
 If a class with the same fully-qualified name as one of the generated artifacts (Repository, Mapper, Service, Resource) already exists in the project, the processor skips generating it and logs `SKIPPED : Class <fullClassName> already present` instead of failing the build. This lets you hand-write and customize any part of the generated stack. See [Core Concepts](Core-Concepts) for the full generation pipeline and override mechanism, and [Controlling which classes get generated](#controlling-which-classes-get-generated) above for the complementary `generate()` attribute.
@@ -191,7 +219,7 @@ If a class with the same fully-qualified name as one of the generated artifacts 
 
 - [Core Concepts](Core-Concepts)
 - [Entities and DTOs](Entities-and-DTOs)
-- [Identifiers](Identifiers)
+- [Identifiers and business keys](Identifiers)
 - [Querying and Filtering](Querying-and-Filtering)
 - [Reactive APIs and REST Clients](Reactive-and-Client)
 - [Aggregate Pipelines](Aggregate-Pipelines)

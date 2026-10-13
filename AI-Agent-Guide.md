@@ -31,7 +31,7 @@ No other setup is needed: the agent reads the file at the start of the session a
 
 | Area | Rule enforced |
 |---|---|
-| Requirements | Ask the user up front: MongoDB or SQL, historical entities, reactive, REST client, messaging |
+| Requirements | Ask the user up front: MongoDB or SQL, historical entities, reactive, REST client, messaging, and the business key of each entity |
 | CRUD | Never hand-written — always generated from `@ResourceAPI` |
 | Naming | `Resource`/`Service`/`Repository`/`Mapper`/`Client` are reserved for generated classes; hand-written code uses `Controller`, `BusinessService`, `CustomMapper`, `CustomRepository` |
 | Architecture | MVC layering everywhere (Controller → Service → Repository), Model and DTO always separate, MapStruct for every conversion |
@@ -41,19 +41,21 @@ No other setup is needed: the agent reads the file at the start of the session a
 | Queries | [`QueryBuilder`](Querying-and-Filtering) instead of string-concatenated filters |
 | Branching logic | [`@Strategy`](Exception-Handling-and-Strategy) instead of `if/else` chains |
 | Reporting endpoints | [`@Aggregate`](Aggregate-Pipelines) proposed wherever grouped data is requested (MongoDB) |
-| Identifiers | [`idFields` / `IdUtils`](Identifiers) instead of custom id generation |
+| Identifiers | [`businessKeyFields` / `IdUtils`](Identifiers) instead of custom id generation — and the technical `id` (one version) kept distinct from the `businessKey` (the stable reference) |
+| Business keys & historization | Cross-entity references store `businessKey`, never `id`; `id`, `businessKey`, `startValidityDate` and `endValidityDate` are never set by hand; historical records are closed by business key, never physically deleted; no hand-written uniqueness check |
+| REST client | Generated only by [`@ResourceClient(configKey)`](Reactive-and-Client) — the `generate()` flags cover `resource`, `service`, `mapper` and `repository` only |
 | Validation | [`@CheckNotNullFields`, `@MultipleDateTimeFormat`](Validation) on top of standard Bean Validation |
 | Tests | YAML cases via [`autorest-quarkus-test`](Testing), covering the hand-written endpoints only — never the generated CRUD |
-| Dependencies | Test-scope `de.flapdoodle.embed.mongo` / `quarkus-jdbc-h2` / `smallrye-reactive-messaging-in-memory` added as needed, since the test module declares them `provided` |
+| Dependencies | Test-scope `smallrye-reactive-messaging-in-memory` (always: the engine injects the `InMemoryConnector`) plus `de.flapdoodle.embed.mongo` / `quarkus-jdbc-h2` as needed, since the test module declares them `provided` |
 
-It also carries a `pom.xml` template (annotation processors in the correct order), a definition-of-done checklist, and an anti-pattern table the agent can self-check against.
+It also carries a `pom.xml` template (annotation processors in the correct order), the MongoDB runtime setup (replica set, `quarkus.mongodb.enabled=true`), a definition-of-done checklist, and an anti-pattern table the agent can self-check against.
 
 ## Customising it
 
 The file is a starting point — edit it to match your team's conventions before committing it. Common adjustments:
 
 - **Naming**: if you prefer `*ApiController` or `*DomainService`, change the naming table in §3; keep the rule that no hand-written class may collide with a generated name.
-- **Version pinning**: replace `LIBRARY_VERSION` in the `pom.xml` template with the version your team standardises on.
+- **Version pinning**: replace `LIBRARY_VERSION` in the `pom.xml` template with the version your team standardises on. The file is written for **2.0.0**, a breaking release: if your project is still on 1.x (the last published is 1.5.17), delete or rewrite the business-key sections — `businessKeyFields` was called `idFields` there, the `/businessKey/{businessKey}` endpoints do not exist, and `DELETE {base}/{id}` still does. MongoDB-only projects pinned to 1.5.14–1.5.16 also need the `jakarta.persistence-api` workaround described in §8 of the file; 1.5.17 and later do not.
 - **Scope**: if a project only ever uses MongoDB, delete the SQL branches so the agent has fewer decisions to make.
 - **Extra rules**: append your own sections (logging, security, package layout). Rules stated as tables and checklists are followed more reliably than prose.
 

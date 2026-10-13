@@ -11,7 +11,7 @@ You write two plain classes:
 
 You annotate the entity with:
 
-- `@ResourceAPI(basePath, dto, idFields = {...}, generate = ...)` (required) — declares the REST base path and the DTO to map to/from, and optionally which of the five generated layers (Repository/Mapper/Service/Resource/Client) to skip via `generate()`. Full reference: [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
+- `@ResourceAPI(basePath, dto, businessKeyFields = {...}, generate = ...)` (required) — declares the REST base path and the DTO to map to/from, optionally the business fields the entity's `businessKey` is derived from (see [Identifiers and business keys](Identifiers)), and optionally which of the four generated layers (Repository/Mapper/Service/Resource) to skip via `generate()`. Full reference: [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
 - `@Reactive` (optional) — generates a reactive (Mutiny `Uni`-based) resource/service instead of a blocking one. See [Reactive APIs and REST Clients](Reactive-and-Client).
 - `@ResourceClient(configKey)` (optional) — additionally generates a REST client interface for calling this resource from another service. See [Reactive APIs and REST Clients](Reactive-and-Client).
 - `@Aggregate(...)` (optional, repeatable) — declares a MongoDB aggregation-pipeline endpoint. See [Aggregate Pipelines](Aggregate-Pipelines).
@@ -32,7 +32,7 @@ Its `process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv)`
 1. **Validate the database type.** `validateElement(TypeElement typeElement)` checks, via `processingEnv.getTypeUtils().isAssignable(...)`, whether the entity is assignable to `AbstractEntitySQL` or `AbstractEntityMongo`. If neither matches, it throws `IOException("@ResourceAPI can only be used on classes that extend AbstractEntity")`, which the caller turns into a compiler error. The result (`DatabaseType.SQL` or `DatabaseType.NOSQL`) drives which repository/resource superclass gets generated.
 2. **Validate Lombok builder usage.** `checkLombokBuilder(TypeElement element)` is called once for the entity and once for the DTO. If the class has a non-`Object` superclass and uses `lombok.Builder` instead of `lombok.experimental.SuperBuilder`, it emits a compiler error (see [Getting Started](Getting-Started) for the exact message and rationale).
 3. **Read the companion annotations.** It reads `@Reactive`, `@Consumer`, `@ResourceClient` and all repeated `@Aggregate` occurrences off the entity, and resolves the DTO `TypeElement` for the main mapping and for each `@Aggregate`.
-4. **Assemble a `GenericRestApiDTO`** — an internal descriptor (base path, package, entity/DTO type names, database type, reactive/consumer/client flags, `idFields`, aggregate descriptors) that is passed to each generator.
+4. **Assemble a `GenericRestApiDTO`** — an internal descriptor (base path, package, entity/DTO type names, database type, reactive/consumer/client flags, `businessKeyFields`, aggregate descriptors) that is passed to each generator. `businessKeyFields` is read through the annotation mirrors (`getBusinessKeyFieldsSafe`), because an array-valued attribute cannot be read off the annotation instance; only explicitly declared values end up in the list.
 5. **Generate classes, in this fixed order**, each gated by `checkExists(...)`:
    1. **Repository** — `AutoRepositoryGenerator.generateRepository(...)`, class name `<Entity>Repository`.
    2. **Mapper** — `AutoMapperGenerator.generateMapper(...)`, class name `<Entity>Mapper` (abstract, MapStruct-annotated; MapStruct's own processor generates `<Entity>MapperImpl`).
@@ -66,15 +66,17 @@ As long as this class is named `ProductService` and lives in the same package as
 
 ### A second, independent gate: `generate()`
 
-`@ResourceAPI` also carries a `generate()` attribute (`ResourceAPI.ClassesToGenerate`, five booleans — one per layer, all defaulting to `true`; full reference in [`@ResourceAPI` Annotation](ResourceAPI-Annotation)). Each of the five generation steps checks its `generate()` flag and `checkExists(...)` together, ANDed:
+`@ResourceAPI` also carries a `generate()` attribute (`ResourceAPI.ClassesToGenerate`, **four** booleans — `repository`, `mapper`, `service`, `resource`, all defaulting to `true`; full reference in [`@ResourceAPI` Annotation](ResourceAPI-Annotation)). Each of those four generation steps checks its `generate()` flag and `checkExists(...)` together, ANDed:
 
 ```java
 if (genericRestApiDTO.isRepository() && checkExists(genericRestApiDTO, "Repository")) { ... }
 if (genericRestApiDTO.isMapper() && checkExists(genericRestApiDTO, "Mapper")) { ... }
 if (genericRestApiDTO.isService() && checkExists(genericRestApiDTO, "Service")) { ... }
-if (genericRestApiDTO.isResourceClient() && checkExists(genericRestApiDTO, "Client")) { ... } // isResourceClient also requires @ResourceClient
+if (genericRestApiDTO.isResourceClient() && checkExists(genericRestApiDTO, "Client")) { ... }
 if (genericRestApiDTO.isResource() && checkExists(genericRestApiDTO, "Resource")) { ... }
 ```
+
+The Client step has no `generate()` flag: `isResourceClient` is set from the presence of `@ResourceClient` alone (`.isResourceClient(resourceClient != null)`), so the client is generated **if and only if** the entity carries that annotation. In 1.x the flag existed and the condition ORed it with the annotation, which generated a client for every entity; both are gone in 2.0.0.
 
 The two mechanisms serve different intents: `generate` is a compile-time declaration — "never generate a Resource for this entity" — independent of whether a same-named class exists; `checkExists` is what makes hand-writing an override safe in the first place (without it, a hand-written class and the generated one would collide under the same name). Use `generate` when you know upfront you never want a layer generated; rely on `checkExists` (i.e. just write the class) when you want to override one layer's implementation while still letting the processor generate the rest.
 
@@ -84,7 +86,7 @@ The two mechanisms serve different intents: `generate` is a compile-time declara
 flowchart TD
     A["Entity extends AbstractEntitySQL / AbstractEntityMongo\n(+ Historical variant)"] --> P
     B["DTO extends AbstractDTO / AbstractHistoricalDTO"] --> P
-    C["@ResourceAPI(basePath, dto, idFields)"] --> P
+    C["@ResourceAPI(basePath, dto, businessKeyFields)"] --> P
     D["Companion annotations:\n@Reactive, @ResourceClient,\n@Aggregate, @Consumer"] --> P
     P["AutoRestProcessor.processElement()"] --> R["&lt;Entity&gt;Repository"]
     P --> M["&lt;Entity&gt;Mapper\n(abstract, MapStruct)"]

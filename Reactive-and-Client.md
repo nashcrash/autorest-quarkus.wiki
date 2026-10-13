@@ -39,6 +39,10 @@ public interface ReactiveResource<DTO> {
     Uni<DTO> getById(@PathParam("id") String id);
 
     @GET
+    @Path("/businessKey/{businessKey}")
+    Uni<DTO> getByBusinessKey(@PathParam("businessKey") String businessKey);
+
+    @GET
     Uni<List<DTO>> search(@QueryParam("query") String query,
                           @QueryParam("orderBy") String[] orderBy,
                           @QueryParam("orderDirection") String[] orderDirection,
@@ -64,10 +68,12 @@ public interface ReactiveResource<DTO> {
     Uni<DTO> patch(@Valid DTO dto);
 
     @DELETE
-    @Path("/{id}")
-    Uni<Void> deleteById(@PathParam("id") String id);
+    @Path("/businessKey/{businessKey}")
+    Uni<Void> deleteByBusinessKey(@PathParam("businessKey") String businessKey);
 }
 ```
+
+> **Changed in 2.0.0.** The contract gained `getByBusinessKey` and `deleteByBusinessKey`, and **lost `deleteById`**: deleting one specific version is no longer exposed over HTTP. `deleteById(String)` still exists on `AbstractEntityReactiveService`, so expose it from your own controller if you really need it. `DELETE {base}/businessKey/{businessKey}` closes the current version of a historical entity (keeping its history) and physically deletes a non-historical one. There is deliberately no `PATCH` by business key: `patch` needs a version's `id` to detect the "this version is already closed" conflict (`409`). The blocking `RestResource<DTO>` contract mirrors all of this, minus the `Uni` wrappers.
 
 The generated `AbstractEntityReactiveResource<ENTITY, DTO>` implementation builds `findAndCount` by running the search and the count concurrently and joining them:
 
@@ -89,6 +95,15 @@ public Uni<ResultDTO<DTO>> findAndCount(@Valid FindDTO dto) {
 ```
 
 This is strictly better than the blocking version's sequential `count()` then `search()` calls: both operations run concurrently and the result is assembled only once both complete.
+
+### Writes are chained, not combined (2.0.0)
+
+`findAndCount` is the exception, not the rule: it combines two **reads**. Every write path in the reactive services is now built with sequential `chain(...)` instead of `Uni.combine().all()`. This matters most for historization, where `AbstractEntityReactiveMongoService`/`AbstractEntityReactiveSqlService` close the current version and insert the new one:
+
+- the close must reach the database **before** the insert, so that at no instant two open versions share the same business key (the reactive SQL service additionally calls `repository.flush()` between the two, because Hibernate would otherwise order the `INSERT` before the `UPDATE`);
+- combining the two writes would also be plain unsafe on SQL: a Hibernate Reactive session must not be used concurrently.
+
+Earlier versions combined the two writes, which left the ordering up to the runtime. If you override a service write method, keep the same discipline: `chain` the writes, don't combine them.
 
 If the entity also has `@Aggregate` endpoints (see [Aggregate Pipelines](Aggregate-Pipelines)), those are reactive too: the processor's `AutoResourceGenerator` wraps their `List<Dto>` / `ResultDTO<Dto>` return types in `Uni<...>` whenever `genericRestApiDTO.isReactive()` is true.
 
@@ -136,6 +151,8 @@ public @interface ResourceClient {
 
 Adding `@ResourceClient(configKey = "...")` next to `@ResourceAPI` tells the processor to also generate a MicroProfile REST Client interface (`<Entity>Client`) for that entity, in addition to the usual Repository/Mapper/Service/Resource stack.
 
+> **Changed in 2.0.0.** The annotation itself is unchanged, but it is now the **only** switch for client generation: `@ResourceAPI.ClassesToGenerate` no longer has a `client()` flag. The processor decides purely on the presence of the annotation (`isResourceClient(resourceClient != null)`), so a client is generated **if and only if** the entity carries `@ResourceClient`. Projects that used to write `generate = @ClassesToGenerate(client = false)` to suppress a client must simply remove `@ResourceClient`; `generate()` now only controls `resource()`, `service()`, `mapper()` and `repository()` — see [`@ResourceAPI` Annotation](ResourceAPI-Annotation).
+
 ```java
 @ResourceAPI(basePath = "/orders", dto = OrderDTO.class)
 @ResourceClient(configKey = "order-service")
@@ -173,17 +190,23 @@ public interface OrderClient {
     OrderDTO getById(@PathParam("id") String id);
 
     @GET
+    @Path("/businessKey/{businessKey}")
+    OrderDTO getByBusinessKey(@PathParam("businessKey") String businessKey);
+
+    @GET
     List<OrderDTO> search(@QueryParam("query") String query,
                           @QueryParam("orderBy") String[] orderBy,
                           @QueryParam("orderDirection") String[] orderDirection,
                           @QueryParam("page") int page,
                           @QueryParam("limit") int limit);
 
-    // find, findAndCount, create, upsert, patch, deleteById ...
+    // find, findAndCount, create, upsert, patch, deleteByBusinessKey ...
 }
 ```
 
 (with every return type additionally wrapped in `Uni<...>` if the entity is also `@Reactive` — see above.)
+
+Since the client is a copy of the contract, it tracks the 2.0.0 contract change exactly: it now exposes `getByBusinessKey` and `deleteByBusinessKey`, and no longer has a `deleteById`. Calling code that used `orderClient.deleteById(id)` must switch to `orderClient.deleteByBusinessKey(businessKey)` — the server no longer publishes `DELETE /orders/{id}` at all.
 
 ### `CustomClientHeaderFactory`
 
@@ -264,6 +287,7 @@ public OrderDTO getOrder(String id) {
 
 - [`@ResourceAPI` Annotation](ResourceAPI-Annotation)
 - [Core Concepts](Core-Concepts)
+- [Entities and DTOs](Entities-and-DTOs)
 - [Aggregate Pipelines](Aggregate-Pipelines)
 - [Context and Headers](Context-and-Headers)
 - [Exception Handling and Strategy](Exception-Handling-and-Strategy)

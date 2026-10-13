@@ -106,8 +106,16 @@ Three built-in `@ApplicationScoped` implementations ship with the library:
 | Strategy | Handles | Behavior |
 |---|---|---|
 | `CustomExceptionStrategy` | `CustomException` | Copies `status`, `message`, and `extra` straight from the exception onto the DTO: `.status(e.getStatus().getStatusCode()).error(e.getStatus().getReasonPhrase()).message(e.getMessage()).extra(e.getExtra())`. |
-| `MongoWriteExceptionStrategy` | `com.mongodb.MongoWriteException` | Maps the Mongo driver's numeric error code to an HTTP status: `11000` (duplicate key) → `409 CONFLICT`, `40413` → `417 EXPECTATION_FAILED`, anything else → `400 BAD_REQUEST`. Sets `message` from `e.getError().getMessage()`. Registered only `@UnlessBuildProperty(name = "quarkus.mongodb.enabled", stringValue = "false")` — i.e. this bean doesn't exist at all in a build where Mongo support is explicitly disabled. |
+| `MongoWriteExceptionStrategy` | `com.mongodb.MongoWriteException` | Maps the Mongo driver's numeric error code to an HTTP status: `11000` (duplicate key) → `409 CONFLICT`, `40413` → `417 EXPECTATION_FAILED`, anything else → `400 BAD_REQUEST`. Sets `message` from `e.getError().getMessage()`. Guarded by `@UnlessBuildProperty(name = "quarkus.mongodb.enabled", stringValue = "false")` with the default `enableIfMissing = false`: the bean exists **only if the application sets `quarkus.mongodb.enabled=true`** (see [below](#enabling-mongowriteexceptionstrategy)). |
 | `ConstraintViolationStrategy` | `jakarta.validation.ConstraintViolationException` | Always maps to `400 BAD_REQUEST`, with `message` taken directly from `e.getMessage()` (the standard Bean Validation aggregated violation message — one line per violated constraint, as produced by the Jakarta Validation provider). |
+
+#### Enabling `MongoWriteExceptionStrategy`
+
+`@UnlessBuildProperty` enables the bean when the build-time property does not match `stringValue`, but — since `enableIfMissing` defaults to `false` — **not** when the property is missing altogether. `quarkus.mongodb.enabled` is not a real Quarkus configuration key (Quarkus only logs an "Unrecognized configuration key" warning for it), so a Mongo application that does not set it explicitly gets no `MongoWriteExceptionStrategy`: a duplicate-key `MongoWriteException` then falls through to the generic `500 Internal Server Error` fallback instead of `409 Conflict`. Mongo-backed applications should therefore declare, in `application.properties` (it is read at build time):
+
+```properties
+quarkus.mongodb.enabled=true
+```
 
 ### Request flow
 

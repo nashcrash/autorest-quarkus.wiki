@@ -45,11 +45,50 @@ Source: `io.github.nashcrash.autorest.common.util.QueryBuilder`. All `and*` meth
 | `andBetween` | `public <T> QueryBuilder andBetween(String field, T valueFrom, T valueTo)` | `qb.andBetween("amount", 10, 20)` → `amount: {$gte: 10, $lte: 20}` |
 | `andNotBetween` | `public <T> QueryBuilder andNotBetween(String field, T valueFrom, T valueTo)` | `qb.andNotBetween("amount", 10, 20)` → `amount: {$not: {$gte: 10, $lte: 20}}` |
 | `andAutoBetween` | `public <T> QueryBuilder andAutoBetween(String field, T valueFrom, T valueTo)` | Same as `andBetween` when both bounds are non-null. If only `valueFrom` is given, it degrades to `andGte` (`{$gte: valueFrom}`); if only `valueTo` is given, it degrades to `andLte` (`{$lte: valueTo}`). Convenient for optional "from/to" filter pairs coming from a search form where either bound may be absent. |
-| `andHistoricalReference` | `public <T> QueryBuilder andHistoricalReference(String startField, String endField, T referenceValue)` | Convenience for temporal-validity queries on [historical entities](Entities-and-DTOs): builds `startField <= referenceValue AND (endField > referenceValue OR endField IS NULL)` — i.e. "the record that was valid at this reference instant/date". Internally implemented as `andLte(startField, referenceValue).or(new QueryBuilder(type).andGt(endField, referenceValue), new QueryBuilder(type).andIsNull(endField))`. |
+| `andHistoricalReference` | `public <T> QueryBuilder andHistoricalReference(String startField, String endField, T referenceValue)` | Convenience for temporal-validity queries on [historical entities](Entities-and-DTOs): builds `startField <= referenceValue AND (endField > referenceValue OR endField IS NULL)` — i.e. "the version that was valid at this reference instant/date", on the `[startValidityDate, endValidityDate)` convention used when historizing. Internally: `return this.andLte(startField, referenceValue).or(subBuilder().andGt(endField, referenceValue), subBuilder().andIsNull(endField));` |
+| `andCurrentVersion` | `public QueryBuilder andCurrentVersion(String endField)` | New in 2.0.0. Selects the **open** version of a historical entity — `endField IS NULL` and nothing else. It is a one-line alias for `andIsNull(endField)`, named for intent: `qb.andCurrentVersion("endValidityDate")` → `endValidityDate: null`. See [Current version vs valid at a date](#current-version-vs-valid-at-a-date). |
 | `or` | `public QueryBuilder or(QueryBuilder... queryBuilders)` | Combines the given sub-builders with a logical `OR`, wrapped as an `$or` array in Mongo or a parenthesized `( ... )` group in SQL. |
 | `addSegment` | `public QueryBuilder addSegment(String segment)` | Raw escape hatch: appends a literal string segment verbatim into the built query, for anything not covered by the other methods. |
 | `build` | `public String build()` | Renders all accumulated conditions. Mongo builder wraps the result in `{ ... }`; SQL builder returns the bare `WHERE`-clause fragment. |
 | `cleanMatchString` | `public static String cleanMatchString(String value)` | Escapes characters that are special to a `LIKE` pattern or a regular expression (`\\*+[](){}|.^$?%_`) so the given string matches literally instead of being interpreted as a pattern. Use it to sanitize user input before passing it to `andMatch`/`andNotMatch` when you want an exact substring match. |
+
+### Current version vs valid at a date
+
+These two helpers answer two different questions, and mixing them up is the usual source of surprises on historical entities. Historization uses a half-open interval: a version is valid from its `startValidityDate` **inclusive** to its `endValidityDate` **exclusive** (`[start, end)`), and the open — current — version is the one whose `endValidityDate` is `null`.
+
+**"The current version"** — `andCurrentVersion(endField)`:
+
+```java
+String query = QueryBuilder.getMongoQueryBuilder()
+        .andEq("businessKey", "U0tVMTIz")
+        .andCurrentVersion("endValidityDate")
+        .build();
+// {businessKey: "U0tVMTIz",endValidityDate: null}
+```
+
+**"The version valid at a given instant"** — `andHistoricalReference(startField, endField, reference)`:
+
+```java
+String query = QueryBuilder.getMongoQueryBuilder()
+        .andEq("businessKey", "U0tVMTIz")
+        .andHistoricalReference("startValidityDate", "endValidityDate", reference)
+        .build();
+// {businessKey: "U0tVMTIz",startValidityDate: {$lte: ISODate("2026-06-01T12:00:00.000+02:00")},"$or": [ {endValidityDate: {$gt: ISODate("2026-06-01T12:00:00.000+02:00")}},{endValidityDate: null} ]}
+```
+
+(the rendered offset comes from the configured date-time formatter applied in the JVM's default zone — see [Automatic value escaping](#automatic-value-escaping) below.)
+
+**`andHistoricalReference(..., Instant.now())` is not the same as "the current version".** The temporal predicate also matches a version that has already been **closed with a future `endValidityDate`** — perfectly legitimate data, since `patch`/`upsert` accept an explicit `endValidityDate` — and it matches nothing at all for a version whose `startValidityDate` is in the future. If what you want is "the row the service's `findByBusinessKey` would return", use `andCurrentVersion`; if you want "what did this entity look like at time T", use `andHistoricalReference`.
+
+> **Fixed in 2.0.0.** `andHistoricalReference` now builds its two nested sub-builders through a private `subBuilder()` helper that carries over the configured `withDateFormatter`/`withDateTimeFormatter`. Previously the nested builders were created with plain defaults, so after a `withDateTimeFormatter(...)` call the `startField <= reference` half and the `endField > reference` half of the very same predicate could render the same instant in two different formats. The behaviour of the predicate is otherwise unchanged.
+
+### `businessKey` is a normal queryable field
+
+`businessKey` (see [Entities and DTOs](Entities-and-DTOs#the-two-identifiers-id-and-businesskey)) lives on the entity like any other field, so it is filterable, sortable and usable in aggregation `$match` stages with no special support:
+
+- `qb.andEq("businessKey", key)` on a **historical** entity returns the **full history** of that entity — every version, oldest to newest if you add `orderBy=startValidityDate`. This is the `find`-based counterpart of the single-row `GET {base}/businessKey/{businessKey}` endpoint, which returns only the open version.
+- `qb.andIn("businessKey", keys)` is the natural way to resolve a batch of references in one call, since references between entities are expected to carry business keys rather than technical ids.
+- combined with `andCurrentVersion`/`andHistoricalReference` it gives you "these entities as they are now" or "as they were at time T" in a single query.
 
 ### Automatic value escaping
 
