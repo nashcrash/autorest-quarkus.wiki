@@ -228,6 +228,54 @@ public BigDecimal price(Product product) {
 }
 ```
 
+## Localized error messages: `MessagesUtils`
+
+`io.github.nashcrash.autorest.common.util.MessagesUtils` is an `@ApplicationScoped` bean that resolves a message code against a resource bundle, in the language the caller asked for. Nothing in the library calls it — it is there for your own code, typically to build the `message` of a `CustomException`.
+
+```java
+public String getMessage(String code, List<String> params, String defaultMessage)
+public Locale getLocaleFromHeader()
+public Locale getLocaleFromHeader(Locale defaultLocale)
+```
+
+- `getMessage(...)` loads `ResourceBundle.getBundle("messages", locale)` — so you provide `messages.properties`, `messages_it.properties`, … on your classpath; the library ships none — looks up `code`, and formats it with `java.text.MessageFormat`. Each entry of `params` is itself resolved as a message code before being substituted, so a message can be composed of other translated fragments. If the bundle or the key is missing, `defaultMessage` is returned instead: an untranslated code degrades to your fallback rather than failing.
+- `getLocaleFromHeader()` reads `Accept-Language` from the [`ContextBean`](Context-and-Headers) and resolves it with `Locale.lookup(...)` against the JVM's available locales, falling back to `Locale.getDefault()` (or to the locale you pass).
+
+```java
+@Inject
+MessagesUtils messagesUtils;
+
+throw new CustomException(Response.Status.NOT_FOUND,
+        messagesUtils.getMessage("order.notFound", List.of(orderCode), "Order not found"));
+```
+
+## Kafka deserialization failures: `AbstractEntityDeserializationErrorHandler`
+
+A malformed Kafka record normally fails the channel. `io.github.nashcrash.autorest.common.entity.messaging.AbstractEntityDeserializationErrorHandler<DTO extends AbstractDTO>` implements SmallRye's `DeserializationFailureHandler<DTO>` to turn that failure into a logged error and a `null` payload, so the consumer keeps running:
+
+```java
+public abstract class AbstractEntityDeserializationErrorHandler<DTO extends AbstractDTO>
+        implements DeserializationFailureHandler<DTO> {
+    public DTO decorateDeserialization(Uni<DTO> deserialization, String topic, boolean isKey,
+                                       String deserializer, byte[] data, Headers headers);
+}
+```
+
+On failure it logs `"Error while deserializing the object: <raw bytes>"` with the cause and recovers with `null`, waiting at most 50 ms for the deserialization to settle. Extend it for your DTO, make it a bean, and register it on the channel:
+
+```java
+@ApplicationScoped
+@Identifier("order-deserialization-error-handler")
+public class OrderDeserializationErrorHandler extends AbstractEntityDeserializationErrorHandler<OrderDTO> {
+}
+```
+
+```properties
+mp.messaging.incoming.orders.deserialization-failure-handler=order-deserialization-error-handler
+```
+
+Your consumer method must then be ready to receive `null` and skip it. Note this swallows the bad record: use it when losing a malformed message is preferable to stalling the channel, and keep the log as the audit trail.
+
 ## See also
 
 - [Context and Headers](Context-and-Headers)

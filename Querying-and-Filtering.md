@@ -138,10 +138,27 @@ public class FindDTO {
 | `page` | `Integer` | Zero-based page index. Accessed through the normalizing getter `getPage()`, which returns `0` when `page` is `null` or negative — never a raw negative value. |
 | `limit` | `Integer` | Page size. Accessed through the normalizing getter `getLimit()`, which returns `DEFAULT_LIMIT` (`100`) when `limit` is `null` or `<= 0`. |
 
+### Validation of a `FindDTO` body
+
+On `POST /find` and `POST /findAndCount` the body is declared as `@Valid @ConvertGroup(from = Default.class, to = FindValidator.class) FindDTO dto`, so it is validated against the `FindValidator` group (`io.github.nashcrash.autorest.common.validator.groups.FindValidator`). Since `FindValidator extends Default`, that group also carries every constraint declared **without** an explicit `groups` attribute: if you subclass `FindDTO` to add your own search fields, a plain `@NotNull`/`@Size`/`@Positive` on them behaves exactly as it would under the `Default` group, and you can additionally target these endpoints specifically with `groups = FindValidator.class`.
+
+```java
+public class ProductFindDTO extends FindDTO {
+    @NotBlank                                   // Default -> also checked under FindValidator
+    private String category;
+
+    @Positive(groups = FindValidator.class)     // checked only when the DTO is a find body
+    private Integer minStock;
+}
+```
+
+Note that the `GET` search endpoint builds its `FindDTO` internally from the query parameters and is **not** annotated with `@Valid`, so these constraints only apply to the `POST` variants. The `orderBy`/`orderDirection` consistency errors are not Bean Validation at all: they are raised by `SortUtils.getSort(...)` as a `400` `CustomException`. See [Validation](Validation) for the per-verb group mechanism.
+
 ### Using `FindDTO`
 
 - On the `GET` search endpoint, the fields are supplied as query parameters (`?query=...&orderBy=field1&orderBy=field2&orderDirection=ASC&orderDirection=DESC&page=0&limit=20`) and the resource method builds a `FindDTO` internally from them.
 - On the `POST /find` and `POST /findAndCount` endpoints, the same fields are supplied as a single JSON request body, which is more convenient for long `query` strings or programmatic clients.
+- Sorting is resolved by `SortUtils.getSort(findDTO)` (`io.github.nashcrash.autorest.common.util.SortUtils`), which turns `orderBy`/`orderDirection` into a Panache `Sort` and raises the `400`s described above. Aggregation pipelines use `PipelineUtils.getBsonSort(findDTO)` instead — see [Aggregate Pipelines](Aggregate-Pipelines).
 - `FindDTO` is also the input to aggregation endpoints — see [Aggregate Pipelines](Aggregate-Pipelines), which reuses the same `query`/`orderBy`/`orderDirection`/`page`/`limit` semantics for `$match`/`$sort`/`$skip`/`$limit` stages.
 
 ### `FindDTO` and `ResultDTO` in the generated OpenAPI document

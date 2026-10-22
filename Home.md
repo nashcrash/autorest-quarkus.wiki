@@ -23,7 +23,7 @@ This wiki is the detailed technical reference for the library. For a quick insta
 - [Reactive APIs and REST Clients](Reactive-and-Client) — `@Reactive` and `@ResourceClient`.
 - [Aggregate Pipelines](Aggregate-Pipelines) — `@Aggregate` and `PipelineUtils` for MongoDB aggregation endpoints.
 - [Context and Headers](Context-and-Headers) — `ContextBean`, header propagation, and `RequiredFilter`.
-- [Validation](Validation) — additional Bean Validation constraints (`@CheckNotNullFields`, `@MultipleDateTimeFormat`).
+- [Validation](Validation) — per-verb validation groups (a `@NotNull` that blocks a POST but not a PATCH), plus the additional constraints `@CheckNotNullFields` and `@MultipleDateTimeFormat`.
 - [Exception Handling and the Strategy Pattern](Exception-Handling-and-Strategy) — `CustomException`, `ExceptionStrategy`, and the reusable `@Strategy` qualifier.
 
 ## Testing

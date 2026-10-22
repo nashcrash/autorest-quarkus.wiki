@@ -15,7 +15,7 @@ You annotate the entity with:
 - `@Reactive` (optional) — generates a reactive (Mutiny `Uni`-based) resource/service instead of a blocking one. See [Reactive APIs and REST Clients](Reactive-and-Client).
 - `@ResourceClient(configKey)` (optional) — additionally generates a REST client interface for calling this resource from another service. See [Reactive APIs and REST Clients](Reactive-and-Client).
 - `@Aggregate(...)` (optional, repeatable) — declares a MongoDB aggregation-pipeline endpoint. See [Aggregate Pipelines](Aggregate-Pipelines).
-- `@Consumer` (optional) — marks the entity as backed by a reactive-messaging consumer.
+- `@Consumer` (optional) — read by the processor into the internal descriptor, but **no generator currently uses it**: placing it on an entity changes nothing in the generated code today. For consuming Kafka messages, write the consumer yourself and see [Exception Handling and Strategy](Exception-Handling-and-Strategy) for the deserialization-failure helper.
 
 ## What `AutoRestProcessor` does
 

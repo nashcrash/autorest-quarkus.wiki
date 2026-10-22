@@ -253,7 +253,13 @@ On the repository side, `BusinessKeyAware` implementations give you three method
 | `findAllByBusinessKey(String)` | every version of a historical entity, oldest first (ordered by `id` on SQL); a single element otherwise |
 | `countCurrentByBusinessKey(String)` | how many rows/documents currently occupy the key |
 
-Note that there is deliberately **no** `PATCH` by business key: `patch` requires the `id`, because the id is what makes the optimistic check possible — patching an already-closed version fails with `409` and `EM_ENTITY_ALREADY_HISTORIZED_WITH_ID`. Addressing a historical entity by business key would silently target "whatever is open right now" instead.
+Both `PATCH` and `DELETE` come in an id-based and a business-key-based form, and the choice is a real one:
+
+- `PATCH {basePath}` takes the `id` in the body and therefore edits **the version you say you are editing**. If that version has already been closed, you get `409` with `EM_ENTITY_ALREADY_HISTORIZED_WITH_ID` — an optimistic-concurrency check that turns a lost update into an error.
+- `PATCH {basePath}/businessKey/{businessKey}` edits **whatever version is current at that moment** (the resource overwrites the body's `businessKey` with the one in the path). No id to carry around, but no concurrency check either: a change made by someone else in the meantime is silently built upon.
+- `DELETE {basePath}/{id}` physically removes that single version; `DELETE {basePath}/businessKey/{businessKey}` closes the entity, keeping the history of a historical one.
+
+Use the id-based forms when you read, then write, and want to notice if the world moved under you; the business-key forms when you just want the change applied to the entity as it stands.
 
 ## How to reference another entity
 

@@ -73,7 +73,7 @@ public interface ReactiveResource<DTO> {
 }
 ```
 
-> **Changed in 2.0.0.** The contract gained `getByBusinessKey` and `deleteByBusinessKey`, and **lost `deleteById`**: deleting one specific version is no longer exposed over HTTP. `deleteById(String)` still exists on `AbstractEntityReactiveService`, so expose it from your own controller if you really need it. `DELETE {base}/businessKey/{businessKey}` closes the current version of a historical entity (keeping its history) and physically deletes a non-historical one. There is deliberately no `PATCH` by business key: `patch` needs a version's `id` to detect the "this version is already closed" conflict (`409`). The blocking `RestResource<DTO>` contract mirrors all of this, minus the `Uni` wrappers.
+> **Changed in 2.0.0.** The contract gained a business-key-addressed form of every operation that needs to name an entity: `getByBusinessKey`, `patchByBusinessKey` and `deleteByBusinessKey`, alongside the id-addressed `getById`, `patch` and `delete`. The two forms are not interchangeable — the id names one version (and the id-based `PATCH` fails with `409` if that version was closed meanwhile), the business key names the entity and resolves to whatever version is current; `DELETE` by id physically removes a version, `DELETE` by business key closes a historical entity keeping its history. See [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for the full comparison. The blocking `RestResource<DTO>` contract mirrors all of this, minus the `Uni` wrappers.
 
 The generated `AbstractEntityReactiveResource<ENTITY, DTO>` implementation builds `findAndCount` by running the search and the count concurrently and joining them:
 
@@ -121,7 +121,7 @@ public Uni<DTO> patch(@Valid DTO dto) {
 }
 ```
 
-(the annotation used here is `io.smallrye.reactive.messaging.annotations.Blocking`, Vert.x's escape hatch for marking a reactive endpoint as blocking-safe — not the same `@Blocking` used on the fully-blocking resource, which is `io.smallrye.common.annotation.Blocking`, but the effect on the request path is the same one).
+(the annotation is `io.smallrye.common.annotation.Blocking`, Vert.x's escape hatch for marking an endpoint as blocking-safe; both contracts declare the same one. The package matters beyond this section: it is the prefix the client generator keys on to leave `@Blocking` out of the generated client — see below.)
 
 This exists because `patch` is implemented as read-then-merge-then-write (fetch the existing entity, overlay only the non-null fields from the incoming DTO, persist the merge) — a sequence that the reactive services don't implement as a non-blocking pipeline. `@Blocking` tells Vert.x/RESTEasy Reactive to dispatch that specific method on a worker thread instead of the event-loop thread.
 
@@ -206,7 +206,27 @@ public interface OrderClient {
 
 (with every return type additionally wrapped in `Uni<...>` if the entity is also `@Reactive` — see above.)
 
-Since the client is a copy of the contract, it tracks the 2.0.0 contract change exactly: it now exposes `getByBusinessKey` and `deleteByBusinessKey`, and no longer has a `deleteById`. Calling code that used `orderClient.deleteById(id)` must switch to `orderClient.deleteByBusinessKey(businessKey)` — the server no longer publishes `DELETE /orders/{id}` at all.
+Since the client is a copy of the contract, it tracks it exactly: alongside the id-based operations it exposes `getByBusinessKey`, `patchByBusinessKey(String businessKey, OrderDTO dto)` and `deleteByBusinessKey`, plus `delete(String id)` for the physical removal of a single version. Note the naming: the method that deletes by id is called `delete`, not `deleteById` — the latter is the *service* method it ends up calling.
+
+### What the client does *not* copy
+
+The copy is filtered. `AutoClientGenerator.shouldCopyAnnotation(...)` skips three families of annotations:
+
+| Skipped | Why |
+|---|---|
+| `jakarta.validation.*` | `@Valid` and `@ConvertGroup` belong to the server: the remote service validates the payload it receives. A typed client that re-ran the same constraints locally would just duplicate the rule, and drift from it the moment the service is upgraded. |
+| `io.smallrye.common.annotation.*` | `@Blocking` describes how the *server* dispatches the call on its own event loop; it means nothing on a client interface. |
+| `org.eclipse.microprofile.openapi.*` | `@Operation` and `@APIResponse` describe the API *of the service*. Left on a client interface they stay visible to the consumer's own OpenAPI scanner, which would publish those endpoints as if the consumer implemented them. |
+
+So the generated method is a plain transport signature:
+
+```java
+@POST
+@ResponseStatus(201)
+Uni<OrderDTO> create(OrderDTO dto);
+```
+
+The practical consequence: **calling the typed client does not validate your DTO**. An invalid payload travels to the service and comes back as a `400` (mapped by `CustomClientExceptionMapper` into a `WebApplicationException`, see below). If you want to fail earlier, validate explicitly in the caller — inject a `jakarta.validation.Validator` and run it against the group you care about, or annotate your own calling method. See [Validation](Validation) for which constraints run on which verb.
 
 ### `CustomClientHeaderFactory`
 

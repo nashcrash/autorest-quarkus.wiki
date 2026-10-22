@@ -44,7 +44,7 @@ No other setup is needed: the agent reads the file at the start of the session a
 | Identifiers | [`businessKeyFields` / `IdUtils`](Identifiers) instead of custom id generation — and the technical `id` (one version) kept distinct from the `businessKey` (the stable reference) |
 | Business keys & historization | Cross-entity references store `businessKey`, never `id`; `id`, `businessKey`, `startValidityDate` and `endValidityDate` are never set by hand; historical records are closed by business key, never physically deleted; no hand-written uniqueness check |
 | REST client | Generated only by [`@ResourceClient(configKey)`](Reactive-and-Client) — the `generate()` flags cover `resource`, `service`, `mapper` and `repository` only |
-| Validation | [`@CheckNotNullFields`, `@MultipleDateTimeFormat`](Validation) on top of standard Bean Validation |
+| Validation | Per-verb [validation groups](Validation) — a plain `@NotNull` blocks a POST but *not* a PATCH — plus `@CheckNotNullFields` and `@MultipleDateTimeFormat` on top of standard Bean Validation |
 | Tests | YAML cases via [`autorest-quarkus-test`](Testing), covering the hand-written endpoints only — never the generated CRUD |
 | Dependencies | Test-scope `smallrye-reactive-messaging-in-memory` (always: the engine injects the `InMemoryConnector`) plus `de.flapdoodle.embed.mongo` / `quarkus-jdbc-h2` as needed, since the test module declares them `provided` |
 

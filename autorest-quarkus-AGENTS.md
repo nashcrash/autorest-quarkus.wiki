@@ -142,6 +142,52 @@ public class ProductDTO extends AbstractDTO {
 
 `AbstractDTO` already carries `id`, `businessKey` and the four audit fields — never redeclare them, and never put a `@NotNull` on `id` or `businessKey`: callers do not supply them on `POST`. Clients send `businessKey` on `PUT` (it is how `upsert` resolves the target) and `id` on `PATCH`. Any `businessKey` sent on a later write is ignored, so do not build logic on it being writable.
 
+**Never send an `id` on `POST`.** Since 2.0.0 every generated `create` starts with `if (dto.getId() != null) throw new CustomException(BAD_REQUEST, EM_ENTITY_ID_MUST_BE_NULL)` — a body carrying an `id` is a `400` with `"Entity id must be null"`. The technical id is always assigned by the library (ULID on Mongo, identity column on SQL). This does **not** apply to `businessKey`: when the entity declares no `businessKeyFields`, a client-supplied `businessKey` on create is still accepted and kept. So in your own code, in tests and in any client you generate: build the create payload without `id`, and never copy a DTO you just read and re-`POST` it (use `PUT`/`PATCH` for that).
+
+#### Validation groups per HTTP verb
+
+Each generated endpoint validates its body against **one** group, via `@Valid @ConvertGroup(from = Default.class, to = <Group>.class)`. The markers live in `io.github.nashcrash.autorest.common.validator.groups`:
+
+| Endpoint | Group | Extends `Default`? | Which constraints run |
+|---|---|---|---|
+| `POST {base}` (create) | `PostValidator` | yes | constraints with no `groups` (the `Default` group) **+** those listing `PostValidator` |
+| `PUT {base}` (upsert) | `PutValidator` | yes | constraints with no `groups` **+** those listing `PutValidator` |
+| `POST {base}/find`, `POST {base}/findAndCount` | `FindValidator` | yes | constraints with no `groups` **+** those listing `FindValidator` (applies to the `FindDTO` body) |
+| `PATCH {base}` | `PatchValidator` | **no** | **only** constraints that explicitly list `PatchValidator` |
+| `GET` / `DELETE` endpoints | — | — | no body, nothing is validated |
+
+The rule to remember: **a constraint with no `groups` applies to `POST`, `PUT` and `find`, but NOT to `PATCH`.** This is deliberate — a `PATCH` body carries only the fields being changed, so mandatory-field constraints must not fire on the fields that were omitted. To enforce something on `PATCH`, declare `groups = PatchValidator.class` explicitly (add `Default.class` to the list if you also want it on `POST`/`PUT`).
+
+The same `ProductDTO`, made group-aware (Lombok annotations unchanged, omitted here):
+
+```java
+import io.github.nashcrash.autorest.common.validator.groups.PatchValidator;
+import io.github.nashcrash.autorest.common.validator.groups.PostValidator;
+import jakarta.validation.groups.Default;
+
+public class ProductDTO extends AbstractDTO {
+
+    @NotBlank                                                        // POST/PUT/find; a PATCH may omit it
+    private String sku;
+
+    @NotBlank                                                        // idem
+    @Size(min = 3, max = 80, groups = {Default.class, PatchValidator.class})  // length checked on POST, PUT and PATCH
+    private String name;
+
+    @NotNull(groups = PostValidator.class)                           // required on create only, not on upsert
+    @Positive(groups = {Default.class, PatchValidator.class})        // sign checked on every write, patch included
+    private Double price;
+}
+```
+
+Reading that example:
+
+- `@NotBlank` with no `groups` is a create/upsert/find rule; it never blocks a `PATCH`.
+- Adding `PatchValidator.class` to a constraint's `groups` is what makes it run on a partial update — and keeping `Default.class` in the list is what keeps it running on `POST`/`PUT` as well. Listing only `PatchValidator.class` makes the rule **patch-only**; listing only `PostValidator.class` makes it **create-only** (a `PUT` validates `PutValidator`, which does not include it).
+- A constraint always passes on a `null` value unless it is `@NotNull`/`@NotBlank`/`@NotEmpty`, so group-tagging a format, size or range rule is safe on `PATCH`: it checks the fields actually present in the body. Conversely, do **not** put `PatchValidator.class` on a `@NotNull`/`@NotBlank` unless you really mean "this field must be sent in every patch body" — an omitted JSON field arrives as `null` and would be rejected.
+
+Full reference, including the library's own constraint annotations: [Validation](https://github.com/nashcrash/autorest-quarkus/wiki/Validation).
+
 ### 5.3 Repository
 
 Do not write one unless the generated Panache repository genuinely cannot express a query. If you must, name it `<Entity>CustomRepository`, make it `@ApplicationScoped`, and inject the generated `<Entity>Repository` (it is a Panache repository) rather than reimplementing persistence from scratch.
@@ -255,6 +301,7 @@ Rules the library enforces for you — **do not reimplement them**:
 
 | Rule | Behaviour |
 |---|---|
+| `id` is never client-supplied | `create` rejects a body whose `id` is non-null with `400` (`EM_ENTITY_ID_MUST_BE_NULL`, `"Entity id must be null"`). Build `POST` payloads without an `id`; the library assigns it. A `businessKey` in the same payload is still accepted when no `businessKeyFields` are declared |
 | Immutability | `patchToEntity` ignores `id` and `businessKey`, so a client cannot overwrite the key directly. On a **historical** entity, changing a declared key field is rejected with `409` (`EM_BUSINESS_KEY_IMMUTABLE`) when the new version is written |
 | Uniqueness | checked by the service inside the write transaction (`create` / `upsert`) → `409` (`EM_BUSINESS_KEY_DUPLICATED`). One open version per key for historical entities, absolute otherwise |
 | Required | a blank business key on `PUT` / by-key lookups returns `400` (`EM_BUSINESS_KEY_REQUIRED`) |
@@ -273,22 +320,26 @@ Honest caveat on uniqueness: the `409` comes from `create`; `upsert` cannot rais
 
 Generated endpoints (`{base}` = your `basePath`):
 
-| Verb | Path | Does |
-|---|---|---|
-| `GET` | `{base}/{id}` | one version, by technical id |
-| `GET` | `{base}/businessKey/{businessKey}` | the open version, by stable key |
-| `GET` | `{base}` | search (query params: `query`, `orderBy`, `orderDirection`, `page`, `limit`) |
-| `POST` | `{base}/find` | search with a `FindDTO` body |
-| `POST` | `{base}/findAndCount` | search + `totalCount` (`ResultDTO`) |
-| `POST` | `{base}` | create → `201` |
-| `PUT` | `{base}` | upsert by business key |
-| `PATCH` | `{base}` | partial update of the version identified by `id` in the body, ignoring null fields |
-| `DELETE` | `{base}/businessKey/{businessKey}` | historical → logical close (`endValidityDate = now`), history kept; non-historical → physical delete |
+| Verb | Path | Does | Validates body against |
+|---|---|---|---|
+| `GET` | `{base}/{id}` | one version, by technical id | — (no body) |
+| `GET` | `{base}/businessKey/{businessKey}` | the open version, by stable key | — (no body) |
+| `GET` | `{base}` | search (query params: `query`, `orderBy`, `orderDirection`, `page`, `limit`) | — (no body) |
+| `POST` | `{base}/find` | search with a `FindDTO` body | `FindValidator` |
+| `POST` | `{base}/findAndCount` | search + `totalCount` (`ResultDTO`) | `FindValidator` |
+| `POST` | `{base}` | create → `201`; a body carrying an `id` is `400` (`EM_ENTITY_ID_MUST_BE_NULL`) | `PostValidator` |
+| `PUT` | `{base}` | upsert by business key | `PutValidator` |
+| `PATCH` | `{base}` | partial update of the version identified by `id` in the body, ignoring null fields | `PatchValidator` |
+| `PATCH` | `{base}/businessKey/{businessKey}` | partial update of the version that is current now, resolved by business key (the path overwrites the body's `businessKey`) | `PatchValidator` |
+| `DELETE` | `{base}/{id}` | **physically removes that one version**, historical entities included | — (no body) |
+| `DELETE` | `{base}/businessKey/{businessKey}` | historical → logical close (`endValidityDate = now`), history kept; non-historical → physical delete | — (no body) |
 
-Two deliberate absences:
+Validation groups: see §5.2 — `PostValidator`/`PutValidator`/`FindValidator` extend `Default`, `PatchValidator` does not.
 
-- **There is no `DELETE {base}/{id}`.** It was removed in 2.0.0. `deleteById` still exists on the generated service; if a caller genuinely needs to drop a single version, expose it from your own `*Controller` — and say so explicitly to the user, because it destroys history.
-- **There is no `PATCH` by business key.** `patch` needs the `id` to run its "`409` if that version is already closed" check (`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID`). To patch by business key, resolve it first with `findByBusinessKey`, then `patch` the returned DTO.
+Two operations exist in both an id-based and a business-key-based form — pick deliberately:
+
+- **`PATCH {base}` vs `PATCH {base}/businessKey/{businessKey}`.** The id form edits the exact version named in the body and fails with `409`/`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID` if that version was closed meanwhile — use it after a read-then-write, when a lost update must be detected. The business-key form edits whatever version is current (the path overwrites the body's `businessKey`) and has no such check — use it for a straightforward "apply this change to the entity".
+- **`DELETE {base}/{id}` vs `DELETE {base}/businessKey/{businessKey}`.** The id form **physically removes one version**, history included; the business-key form closes a historical entity (`endValidityDate = now`, chain preserved) and physically removes a non-historical one. Default to the business-key form, and if the user asks for the id form on a historical entity, say out loud that it destroys a version.
 
 ## 6. Library features you must use
 
@@ -419,6 +470,10 @@ Standard Bean Validation annotations on the DTO, plus these library additions:
 - `@CheckNotNullFields(value = {"email", "phone"}, quantity = 1, message = "...")` — class-level, "at least N of these fields must be non-null" (needs ≥ 2 field names, repeatable).
 - `@MultipleDateTimeFormat(patterns = {"yyyy-MM-dd", "dd/MM/yyyy"})` — on a `Date` **or** `Instant` field/parameter, accepts several input formats. There is no separate `@MultipleInstantFormat`; this one annotation covers both types.
 
+**Validation groups (2.0.0).** Each generated endpoint validates its body against a per-verb group from `io.github.nashcrash.autorest.common.validator.groups`: `PostValidator` (`POST`), `PutValidator` (`PUT`), `PatchValidator` (`PATCH`), `FindValidator` (`POST /find`, `POST /findAndCount`); `GET`/`DELETE` take no body and validate nothing. The first three extend `Default`, `PatchValidator` does not — so a constraint with no `groups` runs on `POST`/`PUT`/find but **never** on `PATCH`. Declare `groups = PatchValidator.class` (plus `Default.class` when you also want `POST`/`PUT`) on anything that must hold for a partial update. The full rules, the table and a copyable DTO are in §5.2 — apply them there, on the DTO, not in a service.
+
+Same group mechanism applies when you hand-write a `*Controller` endpoint that takes a DTO body: either annotate the parameter `@Valid @ConvertGroup(from = Default.class, to = PostValidator.class)` to match the generated semantics, or just `@Valid` to validate the `Default` group.
+
 See [Validation](https://github.com/nashcrash/autorest-quarkus/wiki/Validation).
 
 ## 7. Testing
@@ -485,7 +540,7 @@ See [Testing](https://github.com/nashcrash/autorest-quarkus/wiki/Testing).
 
 ## 8. `pom.xml` template
 
-Java 21. Replace `LIBRARY_VERSION` with the version your project targets. **This file documents 2.0.0**, which is a breaking release: business keys, the by-business-key endpoints and the removal of `DELETE {base}/{id}` (§5.7) do not exist in 1.x, and `idFields` was renamed to `businessKeyFields`. The last published 1.x was 1.5.17 — if the project is pinned there, these instructions do not apply as written.
+Java 21. Replace `LIBRARY_VERSION` with the version your project targets. **This file documents 2.0.0**, which is a breaking release: business keys and the by-business-key endpoints (§5.7) do not exist in 1.x, and `idFields` was renamed to `businessKeyFields`. The last published 1.x was 1.5.17 — if the project is pinned there, these instructions do not apply as written.
 
 ```xml
 <properties>
@@ -632,6 +687,7 @@ quarkus.mongodb.enabled=true
 - [ ] No hand-written CRUD: every plain create/read/update/delete/search goes through the generated service.
 - [ ] Every hand-written endpoint lives in a `*Controller`; every business rule lives in a `*BusinessService`.
 - [ ] Model and DTO are separate; all conversions go through MapStruct.
+- [ ] Validation lives on the DTO and is group-aware (§5.2): every rule that must also hold on `PATCH` lists `PatchValidator.class` in its `groups`; no `POST` payload carries an `id`.
 - [ ] Errors are `CustomException`; headers are read from `ContextBean`; filters are built with `QueryBuilder`.
 - [ ] Business keys and historization (§5.7): every entity with a domain key declares `businessKeyFields`; cross-entity references store `businessKey`, never `id`; no code sets `id`, `businessKey`, `startValidityDate` or `endValidityDate`; no hand-written uniqueness check duplicates the service's; historical entities are closed with `DELETE {base}/businessKey/{businessKey}`, never deleted physically.
 - [ ] Grouped/summary endpoints were proposed as `@Aggregate` where MongoDB is in use.
@@ -654,9 +710,12 @@ quarkus.mongodb.enabled=true
 | Reading headers with `@HeaderParam` and passing them down | `ContextBean` |
 | Setting `insertionUser`/`insertionDate` manually | Populated automatically from context |
 | Setting `endValidityDate` (or `startValidityDate`) by hand to "close" a record | `DELETE {base}/businessKey/{businessKey}`, or `patch`/`upsert` — the library opens and closes versions |
-| Physically deleting a historical row (`deleteById`, a repository `delete`) | Logical close by business key; the history must survive |
+| Physically deleting a historical row — calling `DELETE {base}/{id}`, `deleteById`, or a repository `delete`, when you meant "remove this entity" | `DELETE {base}/businessKey/{businessKey}`: it closes the entity and the history survives. The id form destroys one version |
+| Putting a create-only rule on a field as a bare `@NotNull` | A bare constraint is `Default`, which `PutValidator` extends, so it also fires on `PUT`. Use `groups = PostValidator.class` (§5.2) |
 | Treating `id` as a stable reference, or storing it as a foreign key | Store `businessKey`; `id` identifies one version and changes on every new one |
 | Writing your own "does this business key already exist?" check | The generated service checks it inside the write transaction and returns `409` |
 | Setting `id` or `businessKey` in code to force an update | `PUT` (upsert) resolves the open version by `businessKey` |
+| Sending an `id` in a `POST` body (e.g. re-posting a DTO you just read) | Create without `id` — the library assigns it, and a non-null `id` is a `400` (`EM_ENTITY_ID_MUST_BE_NULL`); use `PUT`/`PATCH` to change an existing one |
+| Putting `@NotNull` on a field and expecting it to block a `PATCH` | It does not — `PatchValidator` does not extend `Default`. Add the group: `@NotNull(groups = {Default.class, PatchValidator.class})` (§5.2) |
 | JUnit tests for generated CRUD endpoints | YAML cases for your own endpoints only |
 | `autorest.testengine.scan-package` in `application.properties` | Surefire `systemPropertyVariables` |

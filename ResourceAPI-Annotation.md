@@ -88,7 +88,7 @@ public class Order extends AbstractEntityMongo {
 }
 ```
 
-The other three flags keep their default (`true`), so `OrderRepository`, `OrderMapper` and `OrderService` are still generated as usual; only `OrderResource` is skipped, leaving you free to hand-write your own `OrderResource` (or any class/shape you like) wired to the generated `OrderService`. This is also the idiomatic way to expose `deleteById(String)` — the service still has it, but the generated API no longer publishes `DELETE /{id}`.
+The other three flags keep their default (`true`), so `OrderRepository`, `OrderMapper` and `OrderService` are still generated as usual; only `OrderResource` is skipped, leaving you free to hand-write your own `OrderResource` (or any class/shape you like) wired to the generated `OrderService`.
 
 ### How `generate` interacts with the "already exists" skip mechanism
 
@@ -114,6 +114,14 @@ The generated `*Resource` class extends `AbstractEntityRestResource<ENTITY, DTO>
 Blocking contract, `io.github.nashcrash.autorest.common.entity.rest.RestResource<DTO>`:
 
 ```java
+import io.github.nashcrash.autorest.common.validator.groups.FindValidator;
+import io.github.nashcrash.autorest.common.validator.groups.PatchValidator;
+import io.github.nashcrash.autorest.common.validator.groups.PostValidator;
+import io.github.nashcrash.autorest.common.validator.groups.PutValidator;
+import jakarta.validation.Valid;
+import jakarta.validation.groups.ConvertGroup;
+import jakarta.validation.groups.Default;
+
 public interface RestResource<DTO> {
     @GET
     @Path("/{id}")
@@ -132,21 +140,31 @@ public interface RestResource<DTO> {
 
     @POST
     @Path("/find")
-    List<DTO> find(@Valid FindDTO dto);
+    List<DTO> find(@Valid @ConvertGroup(from = Default.class, to = FindValidator.class) FindDTO dto);
 
     @POST
     @Path("/findAndCount")
-    ResultDTO<DTO> findAndCount(@Valid FindDTO dto);
+    ResultDTO<DTO> findAndCount(@Valid @ConvertGroup(from = Default.class, to = FindValidator.class) FindDTO dto);
 
     @POST
     @ResponseStatus(201)
-    DTO create(@Valid DTO dto);
+    DTO create(@Valid @ConvertGroup(from = Default.class, to = PostValidator.class) DTO dto);
 
     @PUT
-    DTO upsert(@Valid DTO dto);
+    DTO upsert(@Valid @ConvertGroup(from = Default.class, to = PutValidator.class) DTO dto);
 
     @PATCH
-    DTO patch(@Valid DTO dto);
+    DTO patch(@Valid @ConvertGroup(from = Default.class, to = PatchValidator.class) DTO dto);
+
+    @PATCH
+    @Path("/businessKey/{businessKey}")
+    @Blocking
+    DTO patchByBusinessKey(@PathParam("businessKey") String businessKey,
+                           @Valid @ConvertGroup(from = Default.class, to = PatchValidator.class) DTO dto);
+
+    @DELETE
+    @Path("/{id}")
+    void delete(@PathParam("id") String id);
 
     @DELETE
     @Path("/businessKey/{businessKey}")
@@ -154,23 +172,72 @@ public interface RestResource<DTO> {
 }
 ```
 
-The reactive equivalent, `io.github.nashcrash.autorest.common.entity.reactive.ReactiveResource<DTO>`, has identical method names, parameters and HTTP-verb annotations, with every return type wrapped in `io.smallrye.mutiny.Uni<T>` (e.g. `Uni<DTO> getById(...)`, `Uni<Void> deleteByBusinessKey(...)`).
+The reactive equivalent, `io.github.nashcrash.autorest.common.entity.reactive.ReactiveResource<DTO>`, has identical method names, parameters, HTTP-verb annotations and `@Valid @ConvertGroup(...)` declarations, with every return type wrapped in `io.smallrye.mutiny.Uni<T>` (e.g. `Uni<DTO> getById(...)`, `Uni<Void> deleteByBusinessKey(...)`). The same annotations are repeated on the implementations, `AbstractEntityRestResource<ENTITY, DTO>` and `AbstractEntityReactiveResource<ENTITY, DTO>`.
 
-> **Breaking change in 2.0.0** — `DELETE /{id}` is no longer part of the generated API. The service still exposes `void deleteById(String id)` (`Uni<Void>` in the reactive flavour), so you can publish it from your own controller if you really want to delete a single version physically; the generated API deletes by business key instead. There is also deliberately **no** `PATCH` by business key: `patch` keeps requiring the `id`, because the id is what enables the "409 if that version is already closed" optimistic check.
+> **New in 2.0.0** — every endpoint that takes a body validates it against a **per-verb validation group** (`PostValidator`, `PutValidator`, `PatchValidator`, `FindValidator`, all in `io.github.nashcrash.autorest.common.validator.groups`), selected by the `@ConvertGroup` annotations above. See [Per-verb validation groups](#per-verb-validation-groups) below and the full reference in [Validation](Validation).
+
+> **New in 2.0.0** — both `PATCH` and `DELETE` come in two flavours: addressed by the technical `id` (one specific version) or by the `businessKey` (the entity, resolved to whatever version is current). They are not interchangeable — see [Choosing between the two patches and the two deletes](#choosing-between-the-two-patches-and-the-two-deletes) below.
 
 All paths below are relative to the entity's `basePath`:
 
-| Verb | Path | Request | Response | Notes |
-|---|---|---|---|---|
-| `GET` | `/{id}` | path param `id` | `DTO` | Fetch **one version** by its technical id. `404` with `EM_ENTITY_NOT_FOUND_WITH_ID` when it does not exist (`400`/`EM_INVALID_ID` on SQL when the id is not numeric). |
-| `GET` | `/businessKey/{businessKey}` | path param `businessKey` | `DTO` | Fetch the entity by its stable business key: the **current** version (null `endValidityDate`) of a historical entity, the entity itself otherwise. `404` with `EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. See [Identifiers and business keys](Identifiers). |
-| `GET` | `/` | query params `query`, `orderBy[]`, `orderDirection[]`, `page`, `limit` | `List<DTO>` | Search/list with filtering, sorting and pagination. See [Querying and Filtering](Querying-and-Filtering) for the meaning of each parameter. |
-| `POST` | `/find` | JSON body `FindDTO` | `List<DTO>` | Same search semantics as the `GET` variant, but with the filter/sort/pagination criteria passed as a JSON body instead of query params — useful when `query` is too large or complex for a query string. |
-| `POST` | `/findAndCount` | JSON body `FindDTO` | `ResultDTO<DTO>` | Same search as `find`, but the response also carries the total matching count (`totalCount`) plus the echoed `page`/`limit`, for building paginated UIs. |
-| `POST` | `/` | JSON body `DTO` | `DTO` (HTTP 201) | Create a new resource. Returns `201 Created` with the created representation, including the generated `id` and `businessKey`. Rejected with `409`/`EM_BUSINESS_KEY_DUPLICATED` when the business key is already taken. |
-| `PUT` | `/` | JSON body `DTO` | `DTO` | Upsert **by business key**: the service resolves the open version via `findCurrentByBusinessKey(...)` on the key carried by (or derived from) the payload. Unknown key → create; found and **historical** → close that version (`endValidityDate`, taken from the payload or `now`) and insert a new open version with a fresh `id` and the same `businessKey`; found and non-historical → update in place. Null fields of the body are ignored, as in `PATCH`. |
-| `PATCH` | `/` | JSON body `DTO` | `DTO` | Partial update of **one version**, addressed by the `id` in the body: null fields are ignored, only non-null fields are applied (`id` and `businessKey` are always ignored). A historical entity is versioned exactly like in `PUT`; patching a version that is already closed fails with `409`/`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID`, and changing one of the declared `businessKeyFields` so that the recomputed key differs fails with `409`/`EM_BUSINESS_KEY_IMMUTABLE`. |
-| `DELETE` | `/businessKey/{businessKey}` | path param `businessKey` | none | Historical entity: **logical close** — the current version gets `endValidityDate = now` and the history is kept. Non-historical entity: physical delete. `404`/`EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. |
+| Verb | Path | Request | Validation group | Response | Notes |
+|---|---|---|---|---|---|
+| `GET` | `/{id}` | path param `id` | — (no body) | `DTO` | Fetch **one version** by its technical id. `404` with `EM_ENTITY_NOT_FOUND_WITH_ID` when it does not exist (`400`/`EM_INVALID_ID` on SQL when the id is not numeric). |
+| `GET` | `/businessKey/{businessKey}` | path param `businessKey` | — (no body) | `DTO` | Fetch the entity by its stable business key: the **current** version (null `endValidityDate`) of a historical entity, the entity itself otherwise. `404` with `EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. See [Identifiers and business keys](Identifiers). |
+| `GET` | `/` | query params `query`, `orderBy[]`, `orderDirection[]`, `page`, `limit` | — (no body) | `List<DTO>` | Search/list with filtering, sorting and pagination. The resource builds the `FindDTO` itself from the query params, so no Bean Validation group applies. See [Querying and Filtering](Querying-and-Filtering) for the meaning of each parameter. |
+| `POST` | `/find` | JSON body `FindDTO` | `FindValidator` | `List<DTO>` | Same search semantics as the `GET` variant, but with the filter/sort/pagination criteria passed as a JSON body instead of query params — useful when `query` is too large or complex for a query string. |
+| `POST` | `/findAndCount` | JSON body `FindDTO` | `FindValidator` | `ResultDTO<DTO>` | Same search as `find`, but the response also carries the total matching count (`totalCount`) plus the echoed `page`/`limit`, for building paginated UIs. |
+| `POST` | `/` | JSON body `DTO` | `PostValidator` | `DTO` (HTTP 201) | Create a new resource. **The body must not carry an `id`**: a non-null `id` is rejected with `400`/`EM_ENTITY_ID_MUST_BE_NULL` (`"Entity id must be null"`), because the technical id is always assigned by the library. A `businessKey` *is* accepted when the entity declares no `businessKeyFields`. Returns `201 Created` with the created representation, including the generated `id` and `businessKey`. Rejected with `409`/`EM_BUSINESS_KEY_DUPLICATED` when the business key is already taken. |
+| `PUT` | `/` | JSON body `DTO` | `PutValidator` | `DTO` | Upsert **by business key**: the service resolves the open version via `findCurrentByBusinessKey(...)` on the key carried by (or derived from) the payload. Unknown key → create; found and **historical** → close that version (`endValidityDate`, taken from the payload or `now`) and insert a new open version with a fresh `id` and the same `businessKey`; found and non-historical → update in place. Null fields of the body are ignored, as in `PATCH`. |
+| `PATCH` | `/` | JSON body `DTO` | `PatchValidator` | `DTO` | Partial update of **one version**, addressed by the `id` in the body: null fields are ignored, only non-null fields are applied (`id` and `businessKey` are always ignored). Because `PatchValidator` does **not** extend `Default`, only constraints explicitly declared with `groups = PatchValidator.class` are checked here. A historical entity is versioned exactly like in `PUT`; patching a version that is already closed fails with `409`/`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID`, and changing one of the declared `businessKeyFields` so that the recomputed key differs fails with `409`/`EM_BUSINESS_KEY_IMMUTABLE`. |
+| `PATCH` | `/businessKey/{businessKey}` | path param `businessKey` + JSON body `DTO` | `PatchValidator` | `DTO` | Partial update of **whatever version is current right now**, resolved by business key. The resource forces `dto.setBusinessKey(businessKey)` before delegating, so the path always wins over the body. A historical entity is versioned exactly as in the id-based `PATCH`; a non-historical one is updated in place. `404`/`EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. Unlike the id-based form, there is **no** "already closed" check to fail against — see below. |
+| `DELETE` | `/{id}` | path param `id` | — (no body) | none | **Physically removes that one version**, historical entities included: it calls `service.deleteById(id)` → `repository.deleteById(id)`. No logical close, no `endValidityDate`, and the rest of the version chain stays behind. Deleting an unknown id still returns `204` (the repository's boolean result is discarded); on SQL a non-numeric id is `400`/`EM_INVALID_ID`. |
+| `DELETE` | `/businessKey/{businessKey}` | path param `businessKey` | — (no body) | none | Historical entity: **logical close** — the current version gets `endValidityDate = now` and the history is kept. Non-historical entity: physical delete. `404`/`EM_ENTITY_NOT_FOUND_WITH_BUSINESS_KEY` when the key is unknown. |
+
+### Choosing between the two patches and the two deletes
+
+The two pairs differ in *what* they address, not in what they do to it. See [Identifiers and business keys](Identifiers) for the underlying distinction: an `id` names one version, a `businessKey` names the entity.
+
+| | By `id` | By `businessKey` |
+|---|---|---|
+| `PATCH` | Targets the version you say you are editing. If that version has meanwhile been closed by someone else, you get `409`/`EM_ENTITY_ALREADY_HISTORIZED_WITH_ID` — an optimistic-concurrency check: a lost update is reported instead of silently happening. Requires you to carry the id of the version you read. | Targets whatever version is current at that instant. Convenient — the business key is the stable reference you already store — but there is no such check: a concurrent update is quietly built upon. |
+| `DELETE` | Physically removes that one version, history and all consistency with it. An administrative operation. | Closes the entity: for a historical one the current version gets an `endValidityDate` and the chain is preserved; for a non-historical one the row is removed. |
+
+Rule of thumb: patch by `id` when you did a read-then-write and want to detect a lost update; patch by `businessKey` when you simply want the change applied to the entity as it stands. For deletes, prefer the business-key form — the id form is the one that destroys history.
+
+### Per-verb validation groups
+
+Every endpoint that takes a body carries `@Valid @ConvertGroup(from = Default.class, to = <Group>.class)`, so the body is validated against **one** group instead of the plain `Default` group. The four marker interfaces live in `io.github.nashcrash.autorest.common.validator.groups`:
+
+```java
+public interface PostValidator extends Default {}   // POST  /
+public interface PutValidator extends Default {}    // PUT   /
+public interface FindValidator extends Default {}   // POST /find, POST /findAndCount
+public interface PatchValidator {}                  // PATCH / -- does NOT extend Default
+```
+
+What this means in practice:
+
+- `PostValidator`, `PutValidator` and `FindValidator` **extend `Default`**, so validating against them also runs every constraint declared without an explicit `groups` attribute. On `POST`, `PUT`, `/find` and `/findAndCount` a plain `@NotNull` still fires, plus anything declared with `groups = PostValidator.class` (resp. `PutValidator`/`FindValidator`).
+- `PatchValidator` deliberately **does not extend `Default`**, so a `PATCH` runs **only** the constraints that explicitly list `PatchValidator.class` in their `groups`. Plain `@NotNull`/`@NotBlank` constraints are skipped — which is the point: a `PATCH` body carries only the fields being changed, so mandatory-field constraints must not fire on the ones that were left out.
+- A constraint can list several groups, e.g. `@NotNull(groups = {PostValidator.class, PatchValidator.class})`.
+
+So a field that is mandatory on create but optional on a partial update needs nothing special, while a rule you want enforced on `PATCH` too must name the group:
+
+```java
+public class ProductDTO extends AbstractDTO {
+
+    @NotBlank                                                   // POST/PUT/find only: a PATCH may omit it
+    private String sku;
+
+    @Size(min = 3, groups = {Default.class, PatchValidator.class})   // checked on POST, PUT and PATCH
+    private String name;
+}
+```
+
+`@Size` (like every constraint) only applies to a non-null value, so on `PATCH` the rule fires for the fields actually present in the body and stays silent for the omitted ones. See [Validation](Validation) for the full group reference, more examples and the library's own constraint annotations.
+
+The generated `*Resource` class inherits these annotated methods from `AbstractEntityRestResource`/`AbstractEntityReactiveResource` (it only adds the `@Aggregate` endpoints of its own). The generated `*Client` interface, on the other hand, is built without them: the processor deliberately drops every `jakarta.validation.*` annotation when copying the contract, so the groups are a server-side concern only and a caller going through the typed client is not validated locally — see [Reactive APIs and REST Clients](Reactive-and-Client).
 
 If the entity is annotated with `@Aggregate` (see [Aggregate Pipelines](Aggregate-Pipelines)), the processor additionally generates `GET`/`POST` aggregation endpoints under the path configured on each `@Aggregate`, alongside the CRUD endpoints described above.
 

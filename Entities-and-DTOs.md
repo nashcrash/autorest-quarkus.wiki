@@ -203,6 +203,12 @@ public abstract void patchToEntity(DTO dto, @MappingTarget ENTITY entity);
 
 `cloneToNewInstance` is the mirror image: it carries `@Mapping(target = "id", ignore = true)` so the clone starts without a technical id, and copies everything else — including the `businessKey`.
 
+### Constraints on a DTO are validated per verb
+
+Because the same DTO class serves create, upsert and patch, its Bean Validation constraints are evaluated against a different group depending on the endpoint: `PostValidator` on `POST`, `PutValidator` on `PUT`, `PatchValidator` on `PATCH`. The one that matters when writing a DTO is `PatchValidator`, which does **not** extend `Default`: a plain `@NotNull` is enforced on create but skipped on patch, so a partial update is not forced to carry mandatory fields. Declare `groups = {Default.class, PatchValidator.class}` on a constraint that must hold on every write. Full reference in [Validation](Validation).
+
+A related rule on create: a `POST` body that carries an `id` is rejected with `400` (`"Entity id must be null"`), since the technical id is always assigned by the library. A `businessKey` is instead accepted on create when the entity declares no `businessKeyFields` — see [Identifiers](Identifiers).
+
 ## Example: a SQL + historical entity/DTO pair
 
 > _Illustrative example — the reference test module (`autorest-quarkus-test`) currently only demonstrates the MongoDB variant; this SQL/historical example is provided here for documentation purposes._

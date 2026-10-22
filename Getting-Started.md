@@ -394,6 +394,27 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProductDTO"
       summary: "Get a resource by business key: the current version of a historical entity"
+    patch:
+      parameters:
+      - name: businessKey
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductDTO"
+        required: true
+      responses:
+        "200":
+          description: Resource updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductDTO"
+      summary: "Update only an existing resource, ignoring null fields"
     delete:
       parameters:
       - name: businessKey
@@ -455,6 +476,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProductDTO"
       summary: Get a resource by ID
+    delete:
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+      summary: "Delete a resource by id: a historical entity is closed, not removed"
 info:
   title: autorest-sample API
   version: 1.0.0-SNAPSHOT
@@ -465,7 +497,8 @@ info:
 Two things worth noticing when comparing this to the Java source above:
 
 - `ProductDTO`'s schema lists the six fields inherited from `AbstractDTO` (`id`, `businessKey`, `insertionUser`, `lastModifiedUser`, `insertionDate`, `lastModifiedDate`) alongside the three fields actually declared on `ProductDTO` (`sku`, `name`, `price`) — the base fields appear automatically, with nothing extra written in `ProductDTO.java`. `businessKey` is there even though `Product` declares no `businessKeyFields`. See [Entities and DTOs](Entities-and-DTOs).
-- The nine operations over five paths match exactly the endpoint table in [`@ResourceAPI` Annotation](ResourceAPI-Annotation), and the `FindDTO`/`ResultDTOProductDTO` schemas match the objects documented in [Querying and Filtering](Querying-and-Filtering). Note what is **not** there: `/products/{id}` only has a `get`, because 2.0.0 removed delete-by-id in favour of `DELETE /products/businessKey/{businessKey}`.
+- The eleven operations over five paths match exactly the endpoint table in [`@ResourceAPI` Annotation](ResourceAPI-Annotation), and the `FindDTO`/`ResultDTOProductDTO` schemas match the objects documented in [Querying and Filtering](Querying-and-Filtering). Note that `PATCH` and `DELETE` each appear twice — once under `/products/{id}` (or in the body, for `PATCH`) and once under `/products/businessKey/{businessKey}` — because addressing a single version and addressing the entity are different operations; see [`@ResourceAPI` Annotation](ResourceAPI-Annotation) for how to choose.
+- One inaccuracy to be aware of, inherited from the source: the `summary` of `DELETE /products/{id}` reads *"a historical entity is closed, not removed"*, but that endpoint performs a **physical** delete of one version. The business-key delete is the one that closes.
 
 ## See also
 
